@@ -65,6 +65,8 @@ Item {
     property string composeMode: ""
     property bool hd: false
     property bool busy: false
+    property bool flipH: false
+    property bool flipV: false
 
     readonly property var presets: [
         { "a": "#4facfe", "b": "#00c6a7", "ang": 135 },
@@ -186,6 +188,7 @@ Item {
     // each new beautify session starts from the saved default, so shots come out
     // consistent without re-tuning.
     onVisibleChanged: {
+        if (visible) { beautify.flipH = false; beautify.flipV = false; }
         if (visible && cfg.hasDefault) beautify.loadDefault();
         if (visible && beautify.composeOnly) { beautify.composeFired = false; composeTimer.restart(); }
     }
@@ -486,6 +489,12 @@ Item {
                     Slider { width: parent.width; label: I18n.tr("Brightness"); bipolar: true; from: -100; to: 100; value: beautify.adjBright; onMoved: (v) => beautify.adjBright = v }
                     Slider { width: parent.width; label: I18n.tr("Contrast"); bipolar: true; from: -100; to: 100; value: beautify.adjContrast; onMoved: (v) => beautify.adjContrast = v }
                     Slider { width: parent.width; label: I18n.tr("Saturation"); bipolar: true; from: -100; to: 100; value: beautify.adjSat; onMoved: (v) => beautify.adjSat = v }
+                    Row {
+                        width: parent.width
+                        spacing: 8
+                        BgType { width: (parent.width - 8) / 2; label: I18n.tr("Flip horizontal"); on: beautify.flipH; onTapped: beautify.flipH = !beautify.flipH }
+                        BgType { width: (parent.width - 8) / 2; label: I18n.tr("Flip vertical"); on: beautify.flipV; onTapped: beautify.flipV = !beautify.flipV }
+                    }
                 }
 
                 // ---------- RATIO / SIZE ----------
@@ -610,6 +619,8 @@ Item {
                     source: beautify.srcPath ? ("file://" + beautify.srcPath) : ""
                     cache: false
                     fillMode: Image.Stretch
+                    mirror: beautify.flipH
+                    mirrorVertically: beautify.flipV
                     layer.enabled: true
                     layer.effect: MultiEffect {
                         maskEnabled: beautify.roundness > 0

@@ -26,6 +26,7 @@
       modules = [
         ./configuration.nix
         (import ./penpen-boot.nix evangelion)
+        (import ./searxng.nix { inherit zen-browser nixpkgs-unstable; })
         noctalia-greeter.nixosModules.default
 	umbriel.nixosModules.default
 	noctalia.nixosModules.default
@@ -36,7 +37,6 @@
   services.displayManager.noctalia-greeter.package = noctalia-greeter.packages."x86_64-linux".default.overrideAttrs (o: { patches = (o.patches or [ ]) ++ [ ./noctalia-greeter-10bit.patch ]; });
 	 
 	 environment.systemPackages = [
-	   zen-browser.packages."x86_64-linux".twilight
 	   (nixpkgs-unstable.legacyPackages."x86_64-linux".netwatch.overrideAttrs (o: { checkFlags = (o.checkFlags or [ ]) ++ [ "--skip=sandbox::linux::tests::parser_layer_leaves_fast_open_and_autobind_open" ]; }))
 	   (nixpkgs-unstable.legacyPackages."x86_64-linux".ghostty.overrideAttrs (o: { patches = (o.patches or [ ]) ++ [ ./ghostty-drag-out.patch ]; }))
 	 ];

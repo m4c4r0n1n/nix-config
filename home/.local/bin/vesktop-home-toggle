@@ -2,11 +2,11 @@
 set -euo pipefail
 file="$HOME/.config/vesktop/sessionData/vencordFiles/vencordDesktopRenderer.js"
 [ -f "$file" ] || exit 0
-grep -q 'nana-home-toggle-8' "$file" && exit 0
+grep -q 'nana-home-toggle-11' "$file" && exit 0
 sed -i '/^;(() => {$/,$d' "$file"
 cat >> "$file" <<'JS'
 ;(() => {
-  const marker = "nana-home-toggle-8";
+  const marker = "nana-home-toggle-11";
   if (window[marker]) return;
   window[marker] = true;
   const key = "nana-home-toggle";
@@ -108,21 +108,49 @@ cat >> "$file" <<'JS'
     const id = (pic.match(/\/avatars\/(\d+)\//) || [])[1] || pic;
     return name || id ? name + "|" + id : null;
   };
+  const flag = (el, name, on) => {
+    if (on) {
+      if (el.dataset[name] !== "1") el.dataset[name] = "1";
+    } else if (name in el.dataset) delete el.dataset[name];
+  };
+  const row = 'li[id^="chat-messages"]';
+  const unread = el => el.matches('[class*="divider_"][class*="isUnread_"]');
+  const loose = el =>
+    unread(el) ? !el.matches('[class*="hasContent_"]') : !el.matches('[class*="divider_"]') && !el.textContent.trim() && el.offsetHeight === 0;
   const joinGroups = () => {
     for (const list of document.querySelectorAll('ol[data-list-id="chat-messages"]')) {
       let last = null;
+      let prev = null;
+      const cut = () => {
+        if (prev) flag(prev, "nanaDown", false);
+        prev = null;
+        last = null;
+      };
       for (const el of list.children) {
-        if (!el.matches('li[id^="chat-messages"]')) {
-          if (!el.matches('[class*="divider_"][class*="isUnread_"]:not([class*="hasContent_"])')) last = null;
+        if (!el.matches(row)) {
+          if (!loose(el)) cut();
           continue;
         }
         const m = el.querySelector(':scope > [class*="message_"]');
-        if (!m || !/groupStart_/.test(m.className)) continue;
-        const who = author(m);
-        if (who && who === last) el.dataset.nanaJoin = "1";
-        else delete el.dataset.nanaJoin;
-        last = who;
+        if (!m) {
+          cut();
+          flag(el, "nanaUp", false);
+          flag(el, "nanaDown", false);
+          continue;
+        }
+        let up = true;
+        if (/groupStart_/.test(m.className)) {
+          const who = author(m);
+          up = !!who && who === last;
+          flag(el, "nanaJoin", up);
+          last = who;
+        }
+        up = up && !!prev;
+        flag(el, "nanaUp", up);
+        if (prev) flag(prev, "nanaDown", up);
+        prev = el;
       }
+      cut();
     }
   };
   let joinQueued = false;
@@ -135,7 +163,7 @@ cat >> "$file" <<'JS'
         joinQueued = false;
         joinGroups();
       });
-    }).observe(document.body, { childList: true, subtree: true });
+    }).observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ["class"] });
     joinGroups();
   };
   startJoin();

@@ -138,6 +138,14 @@
   nix.settings.auto-optimise-store = true;
   nix.settings.min-free = 5368709120;
   nix.settings.max-free = 10737418240;
+  nix.settings.max-jobs = 4;
+  nix.settings.cores = 6;
+  nix.daemonCPUSchedPolicy = "idle";
+  nix.daemonIOSchedClass = "idle";
+  zramSwap = {
+    enable = true;
+    memoryPercent = 50;
+  };
   nix.gc = {
     automatic = true;
     dates = "weekly";
