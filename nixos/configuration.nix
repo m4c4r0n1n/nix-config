@@ -224,10 +224,9 @@
     qimgv
     gitleaks
     linux-wallpaperengine
-    vesktop
+    (callPackage ./vesktop.nix { })
     koreader
     calibre
-    obsidian
     qbittorrent
     filezilla
     obs-studio

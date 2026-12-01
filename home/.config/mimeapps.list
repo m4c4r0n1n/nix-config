@@ -67,6 +67,7 @@ application/x-extension-xhtml=zen-twilight.desktop
 application/x-extension-xht=zen-twilight.desktop
 x-scheme-handler/discord=vesktop.desktop
 application/lrf=calibre-lrfviewer.desktop
+application/x-shellscript=nvim.desktop
 
 [Added Associations]
 x-scheme-handler/http=zen-twilight.desktop;
@@ -81,3 +82,4 @@ application/x-extension-xhtml=zen-twilight.desktop;
 application/x-extension-xht=zen-twilight.desktop;
 image/jpeg=dev.noctalia.Noctalia.Annotator.desktop;
 application/vnd.oasis.opendocument.text=writer.desktop;koreader.desktop;
+application/x-shellscript=com.mitchellh.ghostty.desktop;nvim.desktop;

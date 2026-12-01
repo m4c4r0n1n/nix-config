@@ -54,8 +54,40 @@ let
   mozillaCfg = pkgs.writeText "searxng.cfg" ''
     //
     const { AboutNewTab } = ChromeUtils.importESModule("resource:///modules/AboutNewTab.sys.mjs");
-    AboutNewTab.newTabURL = "${url}/";
-    defaultPref("browser.startup.homepage", "${url}/");
+    const home = "${url}/";
+    AboutNewTab.newTabURL = home;
+    defaultPref("browser.startup.homepage", home);
+
+    const ready = browser =>
+      browser.currentURI.spec === home && !browser.webProgress?.isLoadingDocument;
+
+    const popBar = win => {
+      win.gURLBar.search("");
+      win.document.getElementById("Browser:OpenLocation").doCommand();
+    };
+
+    const whenHome = (win, browser, skip, tries = 0) => {
+      if (win.closed || tries > 60 || win.gURLBar.hasAttribute("breakout-extend")) {
+        return;
+      }
+      if (browser && win.gBrowser.selectedBrowser !== browser) {
+        return;
+      }
+      const current = browser || win.gBrowser.selectedBrowser;
+      if (ready(current) && !skip(win)) {
+        popBar(win);
+        return;
+      }
+      win.setTimeout(() => whenHome(win, browser, skip, tries + 1), 100);
+    };
+
+    Services.obs.addObserver(subject => {
+      subject.wrappedJSObject?.then(browser => whenHome(browser.ownerDocument.defaultView, browser, () => false));
+    }, "browser-open-newtab-start");
+
+    Services.obs.addObserver(win => {
+      whenHome(win, null, w => w.gURLBar.focused);
+    }, "browser-delayed-startup-finished");
   '';
   zenUnwrapped = (zen-browser.packages."x86_64-linux".twilight-unwrapped.override {
     extraPolicies.SearchEngines = {
@@ -98,6 +130,14 @@ in
           --replace-fail ${lib.escapeShellArg "  news:\n  map:"} ${lib.escapeShellArg "  news:\n  shopping:\n  map:"}
         substituteInPlace searx/settings.yml \
           --replace-fail ${lib.escapeShellArg "  it:\n  science:"} ${lib.escapeShellArg "  it:\n  security:\n  science:"}
+        substituteInPlace searx/engines/duckduckgo.py \
+          --replace-fail ${lib.escapeShellArg "    t_range: str = time_range_dict"} ${lib.escapeShellArg "    if params[\"safesearch\"] == 0:\n        data[\"kp\"] = \"-2\"\n        params[\"cookies\"][\"kp\"] = \"-2\"\n\n    t_range: str = time_range_dict"}
+        substituteInPlace searx/engines/duckduckgo_web.py \
+          --replace-fail '&t=h_&ia=web"' '&t=h_&ia=web&kp=-2"'
+        for f in bing_images bing_videos bing_news; do
+          substituteInPlace searx/engines/$f.py \
+            --replace-fail '        "q": query,' ${lib.escapeShellArg "        \"q\": query,\n        \"adlt\": {0: \"off\", 1: \"moderate\", 2: \"strict\"}.get(params.get(\"safesearch\", 0), \"off\"),"}
+        done
         cp ${./searxng-bing-shopping.py} searx/engines/bing_shopping.py
         cp ${./searxng-site-search.py} searx/engines/site_search.py
         cp ${./searxng-crtsh.py} searx/engines/crtsh.py
