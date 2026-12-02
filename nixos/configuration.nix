@@ -225,6 +225,7 @@
     gitleaks
     linux-wallpaperengine
     (callPackage ./vesktop.nix { })
+    (callPackage ./obsidian.nix { })
     koreader
     calibre
     qbittorrent

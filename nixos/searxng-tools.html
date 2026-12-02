@@ -1,0 +1,48 @@
+{% if 'security' in selected_categories %}
+<nav id="sec-tools" aria-label="Hacking tools">
+  <div class="sec-row">
+    <span class="sec-label">Recon</span>
+    <a href="https://www.shodan.io/search?query={{ q|urlencode }}" target="_blank" rel="noopener noreferrer">Shodan</a>
+    <a href="https://platform.censys.io/" target="_blank" rel="noopener noreferrer">Censys</a>
+    <a href="https://crt.sh/?q={{ q|urlencode }}" target="_blank" rel="noopener noreferrer">crt.sh</a>
+    <a href="https://dnsdumpster.com/" target="_blank" rel="noopener noreferrer">DNSDumpster</a>
+    <a href="https://www.whois.com/whois/{{ q|urlencode }}" target="_blank" rel="noopener noreferrer">Whois</a>
+    <a href="https://www.virustotal.com/gui/search/{{ q|urlencode }}" target="_blank" rel="noopener noreferrer">VirusTotal</a>
+    <a href="https://urlscan.io/search/#{{ q|urlencode }}" target="_blank" rel="noopener noreferrer">urlscan</a>
+    <a href="https://web.archive.org/web/*/{{ q|urlencode }}*" target="_blank" rel="noopener noreferrer">Wayback</a>
+  </div>
+  <div class="sec-row">
+    <span class="sec-label">Crack</span>
+    <a href="https://crackstation.net/" target="_blank" rel="noopener noreferrer">CrackStation</a>
+    <a href="https://hashes.com/en/tools/hash_identifier" target="_blank" rel="noopener noreferrer">hashes.com</a>
+    <a href="https://hashcat.net/wiki/doku.php?id=example_hashes" target="_blank" rel="noopener noreferrer">Hashcat modes</a>
+    <a href="https://gchq.github.io/CyberChef/" target="_blank" rel="noopener noreferrer">CyberChef</a>
+    <a href="https://www.dcode.fr/cipher-identifier" target="_blank" rel="noopener noreferrer">dCode</a>
+    <a href="https://www.jwt.io/" target="_blank" rel="noopener noreferrer">jwt.io</a>
+  </div>
+  <div class="sec-row">
+    <span class="sec-label">Exploit</span>
+    <a href="https://www.revshells.com/" target="_blank" rel="noopener noreferrer">RevShells</a>
+    <a href="https://gtfobins.org/" target="_blank" rel="noopener noreferrer">GTFOBins</a>
+    <a href="https://lolbas-project.github.io/" target="_blank" rel="noopener noreferrer">LOLBAS</a>
+    <a href="https://swisskyrepo.github.io/PayloadsAllTheThings/" target="_blank" rel="noopener noreferrer">PayloadsAllTheThings</a>
+    <a href="https://github.com/danielmiessler/SecLists" target="_blank" rel="noopener noreferrer">SecLists</a>
+    <a href="https://explainshell.com/explain?cmd={{ q|urlencode }}" target="_blank" rel="noopener noreferrer">explainshell</a>
+  </div>
+</nav>
+<style>
+#sec-tools {
+  margin: 0 0 1rem;
+  padding: 0.6rem 0.9rem;
+  border-radius: 12px;
+  background: var(--wall-glass, rgba(0, 0, 0, 0.4));
+  color: var(--wall-text, inherit);
+  font-family: "Maple Mono NF", monospace;
+  backdrop-filter: blur(12px);
+}
+#sec-tools .sec-row { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0.25rem 1rem; padding: 0.2rem 0; }
+#sec-tools .sec-label { min-width: 4.5rem; color: var(--wall-muted, inherit); }
+#sec-tools a { color: var(--wall-primary, inherit); text-decoration: none; padding: 0.15rem 0; }
+#sec-tools a:hover, #sec-tools a:focus-visible { text-decoration: underline; }
+</style>
+{% endif %}

@@ -1,19 +1,18 @@
 --- a/src/settings.cpp
 +++ b/src/settings.cpp
-@@ -3,6 +3,12 @@
+@@ -3,6 +3,11 @@
  #include "app_dirs.h"
  #include "milkdrop.h"
  #include "settings.h"
 +#include <sys/stat.h>
 +#include <cstdio>
-+#include <cstdlib>
 +#include <ctime>
 +#include <fstream>
 +#include <mutex>
+ #include <cstdlib>
+ #include "vivid.h"
  #include "process_util.h"   // physical_memory_mb(): the cap of TrackBufferMB
- #include "utf8_util.h"
- #include "string_util.h"
-@@ -84,7 +90,43 @@
+@@ -88,7 +93,43 @@
  namespace {
  struct RGB { int r, g, b; };
  

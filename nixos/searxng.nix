@@ -2,6 +2,7 @@
 { pkgs, lib, ... }:
 let
   url = "http://127.0.0.1:8888";
+  hashcat = nixpkgs-unstable.legacyPackages."x86_64-linux".hashcat;
   css = "http://127.0.0.1:1928/searxng.css";
   on = names: map (name: { inherit name; disabled = false; }) names;
   off = names: map (name: { inherit name; disabled = true; }) names;
@@ -34,6 +35,7 @@ let
   studySites = [
     "book.hacktricks.wiki"
     "gtfobins.github.io"
+    "gtfobins.org"
     "lolbas-project.github.io"
     "swisskyrepo.github.io"
     "portswigger.net"
@@ -42,8 +44,7 @@ let
     "attack.mitre.org"
     "exploit-db.com"
     "0xdf.gitlab.io"
-    "hackthebox.com"
-    "tryhackme.com"
+    "hashcat.net"
     "infosecwriteups.com"
   ];
   autoconfig = pkgs.writeText "searxng.js" ''
@@ -143,8 +144,13 @@ in
         cp ${./searxng-crtsh.py} searx/engines/crtsh.py
         cp ${./searxng-wayback.py} searx/engines/wayback.py
         cp ${./searxng-walmart.py} searx/engines/walmart.py
+        cp ${./searxng-hashid.py} searx/plugins/hashid.py
+        HOME=$TMPDIR XDG_DATA_HOME=$TMPDIR XDG_CACHE_HOME=$TMPDIR XDG_CONFIG_HOME=$TMPDIR \
+          ${hashcat}/bin/hashcat --hash-info --machine-readable | sed -n '/^{/,$p' \
+          | ${pkgs.jq}/bin/jq -c 'with_entries(select(.value.is_deprecated | not)) | map_values({name, example_hash: .example_hash[0:200], length: (.example_hash | length)})' \
+          > searx/data/hashcat.json
         substituteInPlace searx/templates/simple/results.html \
-          --replace-fail '<div id="urls" role="main">' ${lib.escapeShellArg ("<div id=\"urls\" role=\"main\">\n" + builtins.readFile ./searxng-artex.html)}
+          --replace-fail '<div id="urls" role="main">' ${lib.escapeShellArg ("<div id=\"urls\" role=\"main\">\n" + builtins.readFile ./searxng-artex.html + builtins.readFile ./searxng-tools.html)}
       '';
     });
     environmentFile = "/var/lib/searx-secret/env";
@@ -171,6 +177,7 @@ in
         center_alignment = true;
       };
       plugins."searx.plugins.oa_doi_rewrite.SXNGPlugin".active = true;
+      plugins."searx.plugins.hashid.SXNGPlugin".active = true;
       hostnames = {
         low_priority = [
           "(.*\\.)?quora\\.com$"
@@ -193,6 +200,7 @@ in
           "developer\\.mozilla\\.org$"
           "book\\.hacktricks\\.wiki$"
           "gtfobins\\.github\\.io$"
+          "gtfobins\\.org$"
           "portswigger\\.net$"
           "(.*\\.)?owasp\\.org$"
           "attack\\.mitre\\.org$"
@@ -270,7 +278,7 @@ in
         (sitesearch "security web google" "secg" "google_cse" false studySites)
         (sitesearch "security web yandex" "secy" "yandex" false studySites)
         (sitesearch "hacktricks" "ht" "yandex" true [ "book.hacktricks.wiki" "cloud.hacktricks.wiki" ])
-        (sitesearch "gtfobins" "gtfo" "yandex" true [ "gtfobins.github.io" ])
+        (sitesearch "gtfobins" "gtfo" "yandex" true [ "gtfobins.org" "gtfobins.github.io" ])
         (sitesearch "lolbas" "lol" "yandex" true [ "lolbas-project.github.io" ])
         (sitesearch "payloadsallthethings" "pat" "yandex" true [ "swisskyrepo.github.io" "github.com/swisskyrepo/PayloadsAllTheThings" ])
         (sitesearch "portswigger" "psw" "yandex" true [ "portswigger.net" ])
@@ -278,9 +286,7 @@ in
         (sitesearch "mitre attack" "attack" "yandex" true [ "attack.mitre.org" ])
         (sitesearch "cwe" "cwe" "yandex" true [ "cwe.mitre.org" ])
         (sitesearch "exploit-db" "edb" "yandex" true [ "exploit-db.com" ])
-        (sitesearch "hackthebox" "htb" "yandex" true [ "hackthebox.com" "0xdf.gitlab.io" "ippsec.rocks" ])
-        (sitesearch "tryhackme" "thm" "yandex" true [ "tryhackme.com" "medium.com" "infosecwriteups.com" ])
-        (sitesearch "writeups" "wu" "yandex" true [ "0xdf.gitlab.io" "infosecwriteups.com" "medium.com" ])
+        (sitesearch "writeups" "wu" "yandex" true [ "0xdf.gitlab.io" "ippsec.rocks" "infosecwriteups.com" "medium.com" ])
         (sitesearch "shrimpcat" "scat" "yandex" true [ "shrimpcat.chat" ])
         (sitesearch "bugbounty" "bounty" "yandex" true [ "hackerone.com" "bugcrowd.com" "intigriti.com" "yeswehack.com" "pentester.land" ])
         {
