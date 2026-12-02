@@ -18,10 +18,6 @@
     CPUSchedulingPolicy = "idle";
     Nice = 19;
   };
-  systemd.services.shrimpcat-stats.serviceConfig = {
-    IOSchedulingClass = "idle";
-    Nice = 19;
-  };
   systemd.services.lactd.serviceConfig.IOSchedulingClass = "idle";
   systemd.services.NetworkManager-wait-online.enable = false;
   networking.modemmanager.enable = false;

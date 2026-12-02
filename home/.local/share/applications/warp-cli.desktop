@@ -1,7 +1,0 @@
-[Desktop Entry]
-Type=Application
-Name=Cloudflare One CLI
-Exec=/nix/store/s69w0c01xsxil3lf0996rhki8zvndhi7-cloudflare-warp-2026.3.846.0/bin/.warp-cli-wrapped --accept-tos registration token %u
-NoDisplay=true
-StartupNotify=false
-MimeType=x-scheme-handler/com.cloudflare.warp;
