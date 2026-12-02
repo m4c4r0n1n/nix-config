@@ -1,0 +1,24 @@
+#!/usr/bin/env bash
+set -u
+DIR=$HOME/Codebases/ARTEX
+PROFILE=$HOME/.local/share/artex/zen-profile
+LOCK=${XDG_RUNTIME_DIR:-/tmp}/artex.lock
+C=(docker compose -f docker-compose.yml -f docker-compose.override.yml -f docker-compose.vllm.yml)
+
+exec 9>"$LOCK"
+flock -n 9 || { notify-send ARTEX "ARTEX is already open."; exit 0; }
+cd "$DIR" || exit 1
+mkdir -p "$PROFILE"
+
+stop() {
+  trap - EXIT INT TERM HUP
+  "${C[@]}" down >/dev/null 2>&1
+}
+trap stop EXIT INT TERM HUP
+
+if ! "${C[@]}" up -d >/dev/null 2>&1; then
+  notify-send ARTEX "ARTEX did not start."
+  exit 1
+fi
+notify-send ARTEX "Hermes is loading. It takes a few minutes before ARTEX can use it."
+zen-twilight --new-instance --profile "$PROFILE" http://localhost:8787

@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Neovim
+GenericName=Text Editor
+Comment=Edit text files in Neovim (Ghostty)
+TryExec=ghostty
+Exec=ghostty -e nvim %F
+Terminal=false
+Icon=nvim
+Categories=Utility;TextEditor;Development;
+StartupNotify=false
+MimeType=text/plain;text/x-python;text/x-python3;application/x-python;text/x-lua;text/markdown;text/x-shellscript;application/x-shellscript;text/x-csrc;text/x-chdr;text/x-c++src;text/x-c++hdr;text/x-makefile;text/x-tex;text/x-rust;application/toml;text/x-yaml;application/x-yaml;text/x-go;text/css;text/javascript;application/javascript;

@@ -1,0 +1,6 @@
+[Unit]
+Description=Copy live config into nix-config
+
+[Service]
+Type=oneshot
+ExecStart=%h/.local/bin/config-sync

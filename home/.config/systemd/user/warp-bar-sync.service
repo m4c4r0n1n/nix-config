@@ -1,0 +1,10 @@
+[Unit]
+Description=Keep the WARP button in the top bar matching WARP
+
+[Service]
+ExecStart=%h/.local/bin/warp-bar-sync
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=default.target

@@ -1,0 +1,4 @@
+#!/usr/bin/env bash
+# NVML lives in the driver directory on NixOS.
+export LD_LIBRARY_PATH="/run/opengl-driver/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+exec "$HOME/.local/bin/.nviwatch-bin" "$@"

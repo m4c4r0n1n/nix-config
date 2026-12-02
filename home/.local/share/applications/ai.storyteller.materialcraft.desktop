@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=MaterialCraft
+Comment=Procedural material design
+Exec="/home/chrome/Applications/materialcraft-0.4.1-linux-x86_64.AppImage" %F
+Icon=ai.storyteller.materialcraft
+Terminal=false
+Categories=Graphics;3DGraphics;
+StartupWMClass=materialcraft
+X-ArtCraft-Launcher=true

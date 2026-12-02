@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Craft Anything
+Comment=Find out how any software works, then craft your own
+Exec="/home/chrome/Applications/craft-anything-0.6.1-linux-x86_64.AppImage" %F
+Icon=ai.storyteller.craft-anything
+Terminal=false
+Categories=Development;Debugger;
+StartupWMClass=ai.storyteller.craft-anything
+X-ArtCraft-Launcher=true

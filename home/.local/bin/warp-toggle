@@ -1,0 +1,8 @@
+#!/usr/bin/env bash
+W=/run/current-system/sw/bin/warp-cli
+if $W --accept-tos status 2>/dev/null | grep -q 'Status update: Connected'; then
+  $W --accept-tos disconnect >/dev/null && notify-send -a WARP "WARP off"
+else
+  $W --accept-tos connect >/dev/null && notify-send -a WARP "WARP on"
+fi
+exec "$HOME/.local/bin/warp-bar-sync" --once

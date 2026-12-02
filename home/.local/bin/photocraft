@@ -1,0 +1,5 @@
+#!/usr/bin/env bash
+app=$(ls -t "$HOME"/Applications/photocraft-*-linux-x86_64.AppImage 2>/dev/null | head -1)
+[ -n "$app" ] || { notify-send -a PhotoCraft "PhotoCraft is not installed" "Install it from the ArtCraft Launcher."; exit 1; }
+if command -v appimage-run >/dev/null 2>&1; then exec appimage-run "$app" "$@"; fi
+exec "$app" "$@"

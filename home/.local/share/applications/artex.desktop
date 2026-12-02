@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=ARTEX
+Comment=Autonomous penetration testing (local, self-hosted)
+Exec=/home/chrome/.local/bin/artex
+Icon=/home/chrome/Codebases/ARTEX/web/public/logo.svg
+Terminal=false
+Categories=Development;Security;
+Keywords=pentest;security;artex;scan;

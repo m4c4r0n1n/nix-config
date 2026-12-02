@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=TextureCraft
+Comment=3D texture painting
+Exec="/home/chrome/Applications/texturecraft-0.6.1-linux-x86_64.AppImage" %F
+Icon=ai.storyteller.texturecraft
+Terminal=false
+Categories=Graphics;3DGraphics;
+StartupWMClass=texturecraft
+X-ArtCraft-Launcher=true

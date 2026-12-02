@@ -1,0 +1,29 @@
+#!/usr/bin/env bash
+W=/run/current-system/sw/bin/warp-cli
+B=$HOME/.config/noctalia/bar.toml
+apply() {
+  grep -q '^\[widget.warp\]$' "$B" || return
+  local now
+  now=$(sed -n '/^\[widget.warp\]$/,/^\[/ s/^glyph = "\(.*\)"$/\1/p' "$B")
+  [ "$now" = "$1" ] && return
+  sed -i "/^\[widget.warp\]$/,/^\[/ { s/^glyph = .*/glyph = \"$1\"/; s/^tooltip = .*/tooltip = \"$2\"/ }" "$B"
+}
+last=
+while :; do
+  s=$($W --accept-tos status 2>/dev/null)
+  case "$s" in
+    *"Status update: Connected"*) st=on ;;
+    *Connecting*) st=wait ;;
+    *) st=off ;;
+  esac
+  if [ "$st" != "$last" ]; then
+    case $st in
+      on) apply cloud-lock "WARP is on. Click to turn off" ;;
+      wait) apply cloud "WARP is connecting" ;;
+      off) apply cloud-off "WARP is off. Click to turn on" ;;
+    esac
+    last=$st
+  fi
+  [ "$1" = --once ] && break
+  sleep 4
+done

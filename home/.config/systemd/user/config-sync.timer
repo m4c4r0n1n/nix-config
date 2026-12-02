@@ -1,0 +1,9 @@
+[Unit]
+Description=Copy live config into nix-config every minute
+
+[Timer]
+OnBootSec=1min
+OnUnitActiveSec=1min
+
+[Install]
+WantedBy=timers.target
