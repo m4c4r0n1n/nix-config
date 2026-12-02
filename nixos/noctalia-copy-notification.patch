@@ -1,0 +1,63 @@
+diff --git a/src/shell/control_center/tabs/notifications_tab.cpp b/src/shell/control_center/tabs/notifications_tab.cpp
+index 2472c9d..e197131 100644
+--- a/src/shell/control_center/tabs/notifications_tab.cpp
++++ b/src/shell/control_center/tabs/notifications_tab.cpp
+@@ -4,6 +4,7 @@
+ #include "config/config_service.h"
+ #include "core/input/keybind_matcher.h"
+ #include "core/log.h"
++#include "core/text_clipboard.h"
+ #include "i18n/i18n.h"
+ #include "net/uri.h"
+ #include "notification/notification.h"
+@@ -21,6 +22,7 @@
+ #include "ui/controls/flex.h"
+ #include "ui/controls/glyph.h"
+ #include "ui/controls/image.h"
++#include "ui/controls/input.h"
+ #include "ui/controls/label.h"
+ #include "ui/palette.h"
+ #include "ui/style.h"
+@@ -278,7 +280,7 @@ namespace {
+     const float actionButtonSize = kNotificationActionButtonSize * scale;
+     const float actionButtonsGap = Style::spaceXs * scale;
+     const float headerActionsWidth =
+-        actionButtonSize + (metrics.canExpand ? (actionButtonsGap + actionButtonSize) : 0.0F);
++        (2.0F * actionButtonSize + actionButtonsGap) + (metrics.canExpand ? (actionButtonsGap + actionButtonSize) : 0.0F);
+ 
+     float badgeWidth = 0.0F;
+     if (isGroup) {
+@@ -441,6 +443,7 @@ namespace {
+       ));
+ 
+       m_expand = static_cast<Button*>(m_headerActions->addChild(makeActionButton("chevron-down", scale)));
++      m_copy = static_cast<Button*>(m_headerActions->addChild(makeActionButton("copy", scale)));
+       m_dismiss = static_cast<Button*>(m_headerActions->addChild(makeActionButton("trash", scale)));
+ 
+       m_summary = static_cast<Label*>(m_card->addChild(
+@@ -563,6 +566,17 @@ namespace {
+ 
+       m_dismiss->setOnClick(std::move(onRemove));
+ 
++      const bool canCopy = item.kind != NotificationDisplayItemKind::GroupHeader;
++      m_copy->setVisible(canCopy);
++      m_copy->setEnabled(canCopy);
++      m_copy->setTooltip("Copy");
++      const auto& n = entry.notification;
++      m_copy->setOnClick([text = n.body.empty() ? n.summary : n.summary + "\n" + n.body] {
++        if (TextClipboard* clipboard = Input::textClipboard(); clipboard != nullptr) {
++          clipboard->setClipboardText(text);
++        }
++      });
++
+       if (item.kind == NotificationDisplayItemKind::GroupHeader) {
+         m_summary->setVisible(false);
+         m_summary->setText("");
+@@ -719,6 +733,7 @@ namespace {
+     Label* m_meta = nullptr;
+     Flex* m_headerActions = nullptr;
+     Button* m_expand = nullptr;
++    Button* m_copy = nullptr;
+     Button* m_dismiss = nullptr;
+     Label* m_summary = nullptr;
+     Label* m_body = nullptr;
