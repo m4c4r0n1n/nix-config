@@ -1,6 +1,6 @@
 # nix-config
 
-## My NixOS with Umbriel WM.
+## My NixOS with Umbriel and Noctalia.
 
 <p align="center">
 <img width="1280" height="720" alt="ff" src="https://github.com/user-attachments/assets/8bea9e0d-b75c-4012-b70d-8a417a6fcec7" />
