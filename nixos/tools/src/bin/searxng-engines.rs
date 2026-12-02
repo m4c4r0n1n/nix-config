@@ -1,0 +1,855 @@
+use std::{
+    collections::{BTreeMap, HashMap, HashSet},
+    env, fs,
+    io::Read,
+    sync::{Arc, OnceLock},
+    thread,
+    time::Duration,
+};
+
+use regex::Regex;
+use serde_json::{json, Value};
+use tiny_http::{Header, Request, Response, Server};
+use url::{form_urlencoded, Url};
+
+const ORIGINS: [&str; 2] = ["http://127.0.0.1:8888", "http://localhost:8888"];
+const UA: &str = "Mozilla/5.0 (X11; Linux x86_64; rv:140.0) Gecko/20100101 Firefox/140.0";
+const MAX_QUERY: usize = 4096;
+const MAX_BODY: u64 = 64 << 20;
+const WORKERS: usize = 16;
+const BASES: [&str; 3] = ["yandex", "duckduckgo", "google cse"];
+const MODES_URL: &str = "https://hashcat.net/wiki/doku.php?id=example_hashes";
+const SHOWN: usize = 8;
+
+// Checked first so the usual CTF answers lead the list.
+const COMMON: [u32; 41] = [
+    0, 1000, 100, 1400, 1700, 3200, 1800, 500, 7400, 1600, 400, 13100, 18200, 5600, 5500, 2100, 10, 20, 110, 120,
+    1410, 1420, 1710, 1720, 1100, 300, 200, 3000, 900, 2600, 1300, 10800, 17400, 17600, 6000, 16500, 22000, 7900,
+    10000, 124, 34000,
+];
+
+enum Fail {
+    Input,
+    Upstream(String),
+}
+
+type Found = Result<Vec<Value>, Fail>;
+
+fn re(pattern: &str) -> Regex {
+    Regex::new(pattern).unwrap()
+}
+
+fn searxng() -> String {
+    env::var("SEARXNG_URL").unwrap_or_else(|_| "http://127.0.0.1:8888".into())
+}
+
+fn agent() -> &'static ureq::Agent {
+    static AGENT: OnceLock<ureq::Agent> = OnceLock::new();
+    AGENT.get_or_init(|| ureq::AgentBuilder::new().timeout(Duration::from_secs(18)).user_agent(UA).build())
+}
+
+fn body(request: ureq::Request) -> Result<String, Fail> {
+    let response = request.call().map_err(|e| Fail::Upstream(e.to_string()))?;
+    let mut text = String::new();
+    response
+        .into_reader()
+        .take(MAX_BODY)
+        .read_to_string(&mut text)
+        .map_err(|e| Fail::Upstream(e.to_string()))?;
+    Ok(text)
+}
+
+fn fetch_json(request: ureq::Request) -> Result<Value, Fail> {
+    serde_json::from_str(&body(request)?).map_err(|e| Fail::Upstream(e.to_string()))
+}
+
+fn text(value: &Value) -> String {
+    match value {
+        Value::String(s) => s.clone(),
+        Value::Number(n) => n.to_string(),
+        _ => String::new(),
+    }
+}
+
+fn result(url: String, title: String, content: String, thumbnail: String) -> Value {
+    json!({ "url": url, "title": title, "content": content, "thumbnail": thumbnail })
+}
+
+fn encode(value: &str) -> String {
+    form_urlencoded::byte_serialize(value.as_bytes()).collect()
+}
+
+fn strip_scheme(query: &str) -> &str {
+    let query = query.trim();
+    query.strip_prefix("https://").or_else(|| query.strip_prefix("http://")).unwrap_or(query)
+}
+
+fn domain(query: &str) -> Option<String> {
+    let name = strip_scheme(&query.to_lowercase()).split('/').next().unwrap_or("").to_string();
+    let ok = !name.is_empty()
+        && name.len() <= 253
+        && name.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '*' | '_'));
+    ok.then_some(name)
+}
+
+fn crtsh(params: &HashMap<String, String>) -> Found {
+    let name = domain(params.get("q").ok_or(Fail::Input)?).ok_or(Fail::Input)?;
+    let rows = fetch_json(
+        agent().get("https://crt.sh/").query("q", &format!("%.{name}")).query("output", "json"),
+    )?;
+    let mut seen: BTreeMap<String, &Value> = BTreeMap::new();
+    for row in rows.as_array().into_iter().flatten() {
+        for line in text(&row["name_value"]).lines() {
+            let line = line.trim().to_lowercase();
+            if !line.is_empty() {
+                seen.entry(line).or_insert(row);
+            }
+        }
+    }
+    Ok(seen
+        .into_iter()
+        .map(|(name, row)| {
+            let issuer_name = text(&row["issuer_name"]);
+            let issuer = issuer_name.rsplit("O=").next().unwrap_or("").split(',').next().unwrap_or("");
+            let first: String = text(&row["not_before"]).chars().take(10).collect();
+            result(
+                format!("https://crt.sh/?q={}", encode(&name)),
+                name,
+                format!("certificate from {issuer}, valid from {first}"),
+                String::new(),
+            )
+        })
+        .collect())
+}
+
+fn wayback(params: &HashMap<String, String>) -> Found {
+    let target = strip_scheme(params.get("q").ok_or(Fail::Input)?).trim_end_matches('/');
+    if target.is_empty() || target.len() > 2048 || target.chars().any(char::is_whitespace) {
+        return Err(Fail::Input);
+    }
+    let rows = fetch_json(
+        agent()
+            .get("https://web.archive.org/cdx/search/cdx")
+            .query("url", &format!("{target}/*"))
+            .query("output", "json")
+            .query("fl", "original,timestamp,statuscode,mimetype")
+            .query("collapse", "urlkey")
+            .query("limit", "200"),
+    )?;
+    Ok(rows
+        .as_array()
+        .into_iter()
+        .flatten()
+        .skip(1)
+        .filter_map(|row| {
+            let [original, stamp, status, mime] = [0, 1, 2, 3].map(|i| text(&row[i]));
+            if stamp.len() < 8 || !stamp.is_ascii() {
+                return None;
+            }
+            let content = format!("{status} {mime}, archived {}-{}-{}", &stamp[..4], &stamp[4..6], &stamp[6..8]);
+            Some(result(format!("https://web.archive.org/web/{stamp}/{original}"), original, content, String::new()))
+        })
+        .collect())
+}
+
+fn page(params: &HashMap<String, String>) -> Result<u32, Fail> {
+    match params.get("page").map(String::as_str) {
+        None | Some("") => Ok(1),
+        Some(n) => n.parse().ok().filter(|n| (1..=50).contains(n)).ok_or(Fail::Input),
+    }
+}
+
+fn query(params: &HashMap<String, String>) -> Result<&str, Fail> {
+    let q = params.get("q").map(|q| q.trim()).unwrap_or("");
+    if q.is_empty() || q.len() > MAX_QUERY {
+        return Err(Fail::Input);
+    }
+    Ok(q)
+}
+
+fn walmart_price(item: &Value) -> String {
+    let mut now = String::new();
+    let mut was = String::new();
+    let lines = item["priceInfo"]["priceDetails"]["priceLines"].as_array();
+    for value in lines.into_iter().flatten().flat_map(|line| line["values"].as_array().into_iter().flatten()) {
+        match value["key"].as_str() {
+            Some("PRICE") if now.is_empty() => now = text(&value["value"]),
+            Some("WAS_PRICE") => was = text(&value["value"]),
+            _ => {}
+        }
+    }
+    if now.is_empty() {
+        now = text(&item["price"]);
+    }
+    match (now.is_empty(), was.is_empty()) {
+        (true, _) => String::new(),
+        (false, true) => format!("${now}"),
+        (false, false) => format!("${now} (was ${was})"),
+    }
+}
+
+fn walmart(params: &HashMap<String, String>) -> Found {
+    static DATA: OnceLock<Regex> = OnceLock::new();
+    let q = query(params)?;
+    let page = page(params)?;
+    let mut request = agent()
+        .get("https://www.walmart.com/search")
+        .query("q", q)
+        .set("Accept-Language", "en-US,en;q=0.9")
+        .set("Accept", "text/html,application/xhtml+xml");
+    if page > 1 {
+        request = request.query("page", &page.to_string());
+    }
+    let html = body(request)?;
+    let data = DATA.get_or_init(|| re(r#"(?s)<script id="__NEXT_DATA__"[^>]*>(.*?)</script>"#));
+    let Some(found) = data.captures(&html) else {
+        return Ok(Vec::new());
+    };
+    let data: Value = serde_json::from_str(&found[1]).map_err(|e| Fail::Upstream(e.to_string()))?;
+    let stacks = &data["props"]["pageProps"]["initialData"]["searchResult"]["itemStacks"];
+    let mut seen = HashSet::new();
+    let mut results = Vec::new();
+    for item in stacks.as_array().into_iter().flatten().flat_map(|s| s["items"].as_array().into_iter().flatten()) {
+        let (Some(path), Some(name)) = (item["canonicalUrl"].as_str(), item["name"].as_str()) else {
+            continue;
+        };
+        if item["__typename"] != "Product" || path.is_empty() || name.is_empty() {
+            continue;
+        }
+        let url = format!("https://www.walmart.com{}", path.split('?').next().unwrap_or(""));
+        if !seen.insert(url.clone()) {
+            continue;
+        }
+        let mut info = vec!["Walmart".to_string()];
+        if item["averageRating"].as_f64().is_some_and(|r| r > 0.0) {
+            let rating = text(&item["averageRating"]);
+            let reviews = text(&item["numberOfReviews"]);
+            info.push(format!("{rating}/5 ({} reviews)", if reviews.is_empty() { "0" } else { &reviews }));
+        }
+        if let Some(seller) = item["sellerName"].as_str().filter(|s| !s.is_empty()) {
+            info.push(format!("sold by {seller}"));
+        }
+        let thumbnail = text(&item["imageInfo"]["thumbnailUrl"]);
+        results.push(product(url, name.to_string(), walmart_price(item), info, thumbnail));
+    }
+    Ok(results)
+}
+
+fn product(url: String, title: String, price: String, info: Vec<String>, thumbnail: String) -> Value {
+    let content = std::iter::once(price.clone()).filter(|p| !p.is_empty()).chain(info).collect::<Vec<_>>().join(" · ");
+    let mut found = result(url, title, content, thumbnail);
+    found["price"] = json!(price);
+    found
+}
+
+fn price_value(price: &str) -> Option<f64> {
+    let digits: String = price
+        .split('$')
+        .nth(1)?
+        .chars()
+        .take_while(|c| c.is_ascii_digit() || matches!(c, '.' | ','))
+        .filter(|c| *c != ',')
+        .collect();
+    digits.parse().ok().filter(|p: &f64| *p > 0.0)
+}
+
+fn words(text: &str) -> Vec<String> {
+    text.to_lowercase()
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .map(|w| {
+            let digits = w.trim_end_matches(|c: char| c.is_ascii_alphabetic());
+            let ordinal = matches!(&w[digits.len()..], "st" | "nd" | "rd" | "th");
+            if ordinal && !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()) { digits.to_string() } else { w.to_string() }
+        })
+        .collect()
+}
+
+fn has_all(title: &str, terms: &[String]) -> bool {
+    let title = words(title);
+    let joined = title.concat();
+    let short = |t: &str| {
+        let letters = t.trim_end_matches(|c: char| c.is_ascii_digit());
+        let number = &t[letters.len()..];
+        !letters.is_empty()
+            && !number.is_empty()
+            && letters.chars().all(|c| c.is_ascii_alphabetic())
+            && title.iter().any(|w| w == number)
+            && title.iter().any(|w| w.starts_with(&letters[..1]))
+    };
+    terms.iter().all(|t| title.contains(t) || (t.len() >= 4 && joined.contains(t.as_str())) || short(t))
+}
+
+// Like Google Shopping sorted by price: real matches cheapest first. A match has a picture, every
+// search word in its title, and costs at least 30% of the median match, which keeps cheap accessories
+// (cases, cables, stickers) from burying the thing that was searched for.
+fn by_price(q: &str, found: Vec<Value>) -> Vec<Value> {
+    let terms = words(q);
+    let mut matched = Vec::new();
+    let mut rest = Vec::new();
+    for item in found {
+        let price = price_value(&text(&item["price"]));
+        match price {
+            Some(price) if !text(&item["thumbnail"]).is_empty() && has_all(&text(&item["title"]), &terms) => matched.push((price, item)),
+            _ => rest.push(item),
+        }
+    }
+    let mut prices: Vec<f64> = matched.iter().map(|(p, _)| *p).collect();
+    prices.sort_by(f64::total_cmp);
+    let floor = prices.get(prices.len() / 2).map_or(0.0, |median| median * 0.3);
+    let (mut cheap_first, too_cheap): (Vec<_>, Vec<_>) = matched.into_iter().partition(|(p, _)| *p >= floor);
+    cheap_first.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let mut out: Vec<Value> = cheap_first.into_iter().map(|(_, item)| item).collect();
+    out.extend(too_cheap.into_iter().map(|(_, item)| item));
+    let (priced, unpriced): (Vec<_>, Vec<_>) = rest.into_iter().partition(|item| price_value(&text(&item["price"])).is_some());
+    out.extend(priced);
+    out.extend(unpriced);
+    out
+}
+
+fn interleave(lists: Vec<Vec<Value>>) -> Vec<Value> {
+    let longest = lists.iter().map(Vec::len).max().unwrap_or(0);
+    (0..longest).flat_map(|i| lists.iter().filter_map(move |list| list.get(i).cloned())).collect()
+}
+
+fn shopping(params: &HashMap<String, String>) -> Found {
+    let q = query(params)?;
+    let page = page(params)?;
+    let first = page == 1;
+    let stores = |base: &str| {
+        let mut p = params.clone();
+        p.insert("base".into(), base.into());
+        site(&p).unwrap_or_default()
+    };
+    let (walmart, bing, yandex) = thread::scope(|s| {
+        let walmart = s.spawn(|| walmart(params).unwrap_or_default());
+        let bing = s.spawn(|| if first { bing_shopping(params).unwrap_or_default() } else { Vec::new() });
+        let yandex = s.spawn(|| if first { stores("yandex") } else { Vec::new() });
+        let join = |h: thread::ScopedJoinHandle<Vec<Value>>| h.join().unwrap_or_default();
+        (join(walmart), join(bing), join(yandex))
+    });
+    let mut seen = HashSet::new();
+    let mut all = by_price(q, interleave(vec![bing, walmart]));
+    all.extend(yandex);
+    all.retain(|item| seen.insert(text(&item["url"])));
+    Ok(all)
+}
+
+fn valid_site(site: &str) -> bool {
+    let (host, path) = site.split_once('/').unwrap_or((site, ""));
+    !host.is_empty()
+        && host.len() <= 253
+        && host.contains('.')
+        && host.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '.' | '-'))
+        && path.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_' | '~' | '/'))
+}
+
+fn sites(params: &HashMap<String, String>) -> Result<Vec<String>, Fail> {
+    let list: Vec<String> = params.get("sites").ok_or(Fail::Input)?.split(',').map(String::from).collect();
+    if list.is_empty() || list.len() > 32 || !list.iter().all(|s| valid_site(s)) {
+        return Err(Fail::Input);
+    }
+    Ok(list)
+}
+
+fn on_site(url: &str, sites: &[String]) -> bool {
+    let Ok(parsed) = Url::parse(url) else {
+        return false;
+    };
+    let host = parsed.host_str().unwrap_or("").to_lowercase();
+    let path = parsed.path().trim_start_matches('/');
+    sites.iter().any(|site| {
+        let (domain, prefix) = site.split_once('/').unwrap_or((site, ""));
+        (host == domain || host.ends_with(&format!(".{domain}"))) && path.starts_with(prefix)
+    })
+}
+
+fn limited(q: &str, base: &str, sites: &[String]) -> String {
+    if let [site] = sites {
+        return format!("{q} site:{site}");
+    }
+    let joiner = if base == "yandex" { " | " } else { " OR " };
+    let list: Vec<String> = sites.iter().map(|s| format!("site:{s}")).collect();
+    format!("{q} ({})", list.join(joiner))
+}
+
+fn site(params: &HashMap<String, String>) -> Found {
+    let q = query(params)?;
+    let base = params.get("base").map(String::as_str).filter(|b| BASES.contains(b)).ok_or(Fail::Input)?;
+    let sites = sites(params)?;
+    let lang = params.get("lang").map(String::as_str).unwrap_or("all");
+    if !lang.chars().all(|c| c.is_ascii_alphabetic() || c == '-') || lang.len() > 8 {
+        return Err(Fail::Input);
+    }
+    let data = fetch_json(
+        agent()
+            .get(&format!("{}/search", searxng()))
+            .timeout(Duration::from_secs(8))
+            .query("q", &limited(q, base, &sites))
+            .query("format", "json")
+            .query("engines", base)
+            .query("language", lang)
+            .query("safesearch", "0"),
+    )?;
+    Ok(data["results"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|r| {
+            let url = r["url"].as_str()?;
+            on_site(url, &sites).then(|| {
+                result(url.to_string(), text(&r["title"]), text(&r["content"]), text(&r["thumbnail"]))
+            })
+        })
+        .collect())
+}
+
+fn bing_shopping(params: &HashMap<String, String>) -> Found {
+    static PATTERNS: OnceLock<[Regex; 8]> = OnceLock::new();
+    let [item, link, title, price, seller, image, tags, href] = PATTERNS.get_or_init(|| {
+        [
+            re(r#"(?s)<li[^>]*class="[^"]*\bbr-item\b[^"]*"[^>]*>(.*?)</li>"#),
+            re(r#"(?s)<a[^>]*class="[^"]*\bbr-titlelink\b[^"]*"[^>]*>(.*?)</a>"#),
+            re(r#"<span[^>]*title="([^"]*)""#),
+            re(r#"(?s)<div[^>]*class="[^"]*\bpd-price\b[^"]*"[^>]*>(.*?)</div>"#),
+            re(r#"(?s)<div[^>]*class="(?:[^"]* )?br-sellerName(?: [^"]*)?"[^>]*>(.*?)</div>"#),
+            re(r#"<img[^>]*\bsrc="(https://th\.bing\.com/[^"]*)""#),
+            re(r"<[^>]*>"),
+            re(r#"href="([^"]*)""#),
+        ]
+    });
+    let clean = |html: &str| html_escape::decode_html_entities(&tags.replace_all(html, " ")).split_whitespace().collect::<Vec<_>>().join(" ");
+    let q = query(params)?;
+    let html = body(
+        agent()
+            .get("https://www.bing.com/shop")
+            .query("q", q)
+            .set("Accept-Language", "en-US,en;q=0.9")
+            .set("Cookie", "_EDGE_CD=m=en-us&u=en-us"),
+    )?;
+    let mut results = Vec::new();
+    for block in item.captures_iter(&html) {
+        let block = &block[1];
+        let Some(anchor) = link.find(block) else {
+            continue;
+        };
+        let anchor_html = anchor.as_str();
+        let mut url = href.captures(anchor_html).map(|c| html_escape::decode_html_entities(&c[1]).to_string()).unwrap_or_default();
+        let mut name = title.captures(anchor_html).map(|c| html_escape::decode_html_entities(&c[1]).to_string()).unwrap_or_default();
+        if name.is_empty() {
+            name = clean(anchor_html);
+        }
+        if url.is_empty() || name.is_empty() {
+            continue;
+        }
+        if url.starts_with('/') {
+            url = format!("https://www.bing.com{url}");
+        }
+        let cost = price.captures(block).map(|c| clean(&c[1])).unwrap_or_default();
+        let info: Vec<String> = seller.captures(block).map(|c| clean(&c[1])).into_iter().filter(|s| !s.is_empty()).collect();
+        let thumbnail = image.captures(block).map(|c| html_escape::decode_html_entities(&c[1]).to_string()).unwrap_or_default();
+        results.push(product(url, name, cost, info, thumbnail));
+    }
+    Ok(results)
+}
+
+struct Hashes {
+    names: HashMap<u32, String>,
+    hex: HashMap<usize, Vec<u32>>,
+    hexsalt: HashMap<usize, Vec<u32>>,
+    prefix: HashMap<String, Vec<(u32, usize)>>,
+    tagged: HashMap<String, Vec<(u32, usize)>>,
+}
+
+struct Patterns {
+    hex: Regex,
+    hex_salt: Regex,
+    prefix: Regex,
+    prefix_tag: Regex,
+    bcrypt: Regex,
+    netntlmv2: Regex,
+    netntlmv1: Regex,
+    jwt: Regex,
+    b64: Regex,
+    hex_bytes: Regex,
+    binary: Regex,
+}
+
+fn patterns() -> &'static Patterns {
+    static PATTERNS: OnceLock<Patterns> = OnceLock::new();
+    PATTERNS.get_or_init(|| Patterns {
+        hex: re(r"^[0-9a-fA-F]+$"),
+        hex_salt: re(r"^([0-9a-fA-F]+):[^:]+$"),
+        prefix: re(r"^(?:\$[A-Za-z0-9_+-]{1,20}\$|\{[A-Za-z0-9-]{1,12}\}|0x0[0-9]00|[A-Za-z][A-Za-z0-9_-]{0,19}[$:*])"),
+        prefix_tag: re(r"^\*?\d{1,4}[$*]"),
+        bcrypt: re(r"^\$2[abxy]\$"),
+        netntlmv2: re(r"^[^:]+::[^:]*:[0-9a-fA-F]{16}:[0-9a-fA-F]{32}:[0-9a-fA-F]+$"),
+        netntlmv1: re(r"^[^:]*::[^:]*:[0-9a-fA-F]{48}:[0-9a-fA-F]{48}:[0-9a-fA-F]{16}$"),
+        jwt: re(r"^eyJ[A-Za-z0-9_-]+\.eyJ[A-Za-z0-9_-]*\.[A-Za-z0-9_-]*$"),
+        b64: re(r"^[A-Za-z0-9+/_-]+={0,2}$"),
+        hex_bytes: re(r"^(?:0x)?[0-9a-fA-F]{2}(?:[\s:]?[0-9a-fA-F]{2}){3,}$"),
+        binary: re(r"^[01]{8}(?:\s?[01]{8})+$"),
+    })
+}
+
+fn chars(text: &str) -> usize {
+    text.chars().count()
+}
+
+fn prefix_keys(text: &str) -> (Option<String>, Option<String>) {
+    let p = patterns();
+    let Some(m) = p.prefix.find(text) else {
+        return (None, None);
+    };
+    let base = m.as_str();
+    if p.bcrypt.is_match(base) {
+        return (Some("$2a$".into()), None);
+    }
+    let tag = if base.ends_with('$') { p.prefix_tag.find(&text[m.end()..]) } else { None };
+    (Some(base.to_string()), tag.map(|t| format!("{base}{}", t.as_str())))
+}
+
+impl Hashes {
+    fn load(path: &str) -> Option<Hashes> {
+        let modes: serde_json::Map<String, Value> = serde_json::from_str(&fs::read_to_string(path).ok()?).ok()?;
+        let p = patterns();
+        let mut index = Hashes {
+            names: HashMap::new(),
+            hex: HashMap::new(),
+            hexsalt: HashMap::new(),
+            prefix: HashMap::new(),
+            tagged: HashMap::new(),
+        };
+        for (key, info) in &modes {
+            let Ok(mode) = key.parse::<u32>() else {
+                continue;
+            };
+            let example = info["example_hash"].as_str().unwrap_or("");
+            let length = info["length"].as_u64().map(|n| n as usize).unwrap_or_else(|| chars(example));
+            index.names.insert(mode, info["name"].as_str().unwrap_or(key.as_str()).to_string());
+            let exact = length == chars(example);
+            if exact && p.hex.is_match(example) {
+                index.hex.entry(chars(example)).or_default().push(mode);
+                continue;
+            }
+            if let Some(m) = p.hex_salt.captures(example).filter(|_| exact) {
+                index.hexsalt.entry(chars(&m[1])).or_default().push(mode);
+                continue;
+            }
+            let (base, tagged) = prefix_keys(example);
+            if let Some(base) = base {
+                index.prefix.entry(base).or_default().push((mode, length));
+            }
+            if let Some(tagged) = tagged {
+                index.tagged.entry(tagged).or_default().push((mode, length));
+            }
+        }
+        Some(index)
+    }
+
+    fn identify(&self, text: &str) -> Vec<u32> {
+        let p = patterns();
+        if p.netntlmv2.is_match(text) {
+            return vec![5600];
+        }
+        if p.netntlmv1.is_match(text) {
+            return vec![5500];
+        }
+        if p.jwt.is_match(text) {
+            return vec![16500];
+        }
+        if text.len() == 41 && text.starts_with('*') && p.hex.is_match(&text[1..]) {
+            return vec![300];
+        }
+        if p.hex.is_match(text) {
+            if text.len() < 16 || text.bytes().all(|b| b.is_ascii_digit()) {
+                return Vec::new();
+            }
+            return ranked(self.hex.get(&text.len()).cloned().unwrap_or_default(), None);
+        }
+        if let Some(m) = p.hex_salt.captures(text) {
+            if let Some(found) = self.hexsalt.get(&m[1].len()).filter(|f| !f.is_empty()) {
+                return ranked(found.clone(), None);
+            }
+        }
+        let (base, tagged) = prefix_keys(text);
+        let found = tagged
+            .and_then(|t| self.tagged.get(&t))
+            .filter(|f| !f.is_empty())
+            .or_else(|| base.and_then(|b| self.prefix.get(&b)));
+        match found.filter(|f| !f.is_empty()) {
+            Some(found) => {
+                let lengths: HashMap<u32, usize> = found.iter().copied().collect();
+                ranked(lengths.keys().copied().collect(), Some((chars(text), &lengths)))
+            }
+            None => Vec::new(),
+        }
+    }
+}
+
+fn ranked(mut modes: Vec<u32>, length: Option<(usize, &HashMap<u32, usize>)>) -> Vec<u32> {
+    modes.sort_unstable();
+    modes.dedup();
+    let rank = |m: &u32| COMMON.iter().position(|c| c == m).unwrap_or(COMMON.len());
+    let same = |m: &u32| length.is_some_and(|(len, lengths)| lengths.get(m) == Some(&len));
+    modes.sort_by_key(|m| (!same(m), rank(m), *m));
+    modes
+}
+
+fn printable(raw: &[u8]) -> Option<String> {
+    let text = std::str::from_utf8(raw).ok()?;
+    let shown = |c: char| matches!(c, '\r' | '\n' | '\t') || c == ' ' || !(c.is_control() || c.is_whitespace());
+    (chars(text.trim()) >= 4 && text.chars().all(shown)).then(|| text.to_string())
+}
+
+fn b64(text: &str) -> Option<Vec<u8>> {
+    let mut text: String = text.chars().map(|c| match c {
+        '-' => '+',
+        '_' => '/',
+        c => c,
+    }).collect();
+    while !text.len().is_multiple_of(4) {
+        text.push('=');
+    }
+    let data = text.trim_end_matches('=');
+    if text.len() - data.len() > 2 || data.len() % 4 == 1 {
+        return None;
+    }
+    let value = |c: u8| match c {
+        b'A'..=b'Z' => Some(c - b'A'),
+        b'a'..=b'z' => Some(c - b'a' + 26),
+        b'0'..=b'9' => Some(c - b'0' + 52),
+        b'+' => Some(62),
+        b'/' => Some(63),
+        _ => None,
+    };
+    let mut out = Vec::new();
+    let mut bits = 0u32;
+    let mut count = 0;
+    for c in data.bytes() {
+        bits = (bits << 6) | value(c)? as u32;
+        count += 6;
+        if count >= 8 {
+            count -= 8;
+            out.push((bits >> count) as u8);
+            bits &= (1 << count) - 1;
+        }
+    }
+    Some(out)
+}
+
+fn decode(text: &str) -> Vec<(&'static str, String)> {
+    let p = patterns();
+    let mut found = Vec::new();
+    if p.jwt.is_match(text) {
+        let mut parts = text.split('.');
+        for label in ["JWT header", "JWT payload"] {
+            if let Some(value) = parts.next().and_then(b64).and_then(|raw| printable(&raw)) {
+                found.push((label, value));
+            }
+        }
+        return found;
+    }
+    if p.hex_bytes.is_match(text) {
+        let digits: String = text.strip_prefix("0x").unwrap_or(text).chars().filter(|c| !c.is_whitespace() && *c != ':').collect();
+        if digits.len().is_multiple_of(2) {
+            let raw: Option<Vec<u8>> = (0..digits.len()).step_by(2).map(|i| u8::from_str_radix(&digits[i..i + 2], 16).ok()).collect();
+            if let Some(value) = raw.and_then(|r| printable(&r)) {
+                found.push(("Hex decoded", value));
+            }
+        }
+    }
+    if p.binary.is_match(text) {
+        let bits: String = text.chars().filter(|c| !c.is_whitespace()).collect();
+        if bits.len().is_multiple_of(8) {
+            let raw: Option<Vec<u8>> = (0..bits.len()).step_by(8).map(|i| u8::from_str_radix(&bits[i..i + 8], 2).ok()).collect();
+            if let Some(value) = raw.and_then(|r| printable(&r)) {
+                found.push(("Binary decoded", value));
+            }
+        }
+    }
+    if chars(text) >= 8 && p.b64.is_match(text) && !p.hex.is_match(text) {
+        if let Some(value) = b64(text).and_then(|raw| printable(&raw)) {
+            found.push(("Base64 decoded", value));
+        }
+    }
+    found
+}
+
+fn answers(hashes: Option<&Hashes>, params: &HashMap<String, String>) -> Vec<Value> {
+    let p = patterns();
+    let text = params.get("q").map(|q| q.trim()).unwrap_or("");
+    let first_page = matches!(params.get("page").map(String::as_str), None | Some("") | Some("1"));
+    if !first_page || text.is_empty() || text.len() > MAX_QUERY {
+        return Vec::new();
+    }
+    if text.contains(' ') && !(p.hex_bytes.is_match(text) || p.binary.is_match(text)) {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    if let Some(hashes) = hashes {
+        let modes = hashes.identify(text);
+        if !modes.is_empty() {
+            let names: Vec<String> = modes
+                .iter()
+                .take(SHOWN)
+                .map(|m| format!("{} (-m {m})", hashes.names.get(m).cloned().unwrap_or_else(|| m.to_string())))
+                .collect();
+            let more = if modes.len() > SHOWN { format!(", {} more", modes.len() - SHOWN) } else { String::new() };
+            out.push(json!({ "answer": format!("Hash type: {}{more}", names.join(", ")), "url": MODES_URL }));
+        }
+    }
+    for (label, value) in decode(text) {
+        let value: String = value.chars().take(1000).collect();
+        out.push(json!({ "answer": format!("{label}: {value}"), "url": "" }));
+    }
+    out
+}
+
+fn header(name: &str, value: &str) -> Header {
+    Header::from_bytes(name, value).unwrap()
+}
+
+fn reply(request: Request, code: u16, data: Value, origin: Option<&str>) {
+    let mut response = Response::from_string(data.to_string())
+        .with_status_code(code)
+        .with_header(header("Content-Type", "application/json"))
+        .with_header(header("Cache-Control", "no-store"));
+    if let Some(origin) = origin {
+        response = response.with_header(header("Access-Control-Allow-Origin", origin));
+    }
+    let _ = request.respond(response);
+}
+
+fn handle(request: Request, hashes: Option<&Hashes>) {
+    let (route, raw) = request.url().split_once('?').unwrap_or((request.url(), ""));
+    let route = route.to_string();
+    let params: HashMap<String, String> = form_urlencoded::parse(raw.as_bytes()).into_owned().collect();
+    if *request.method() != tiny_http::Method::Get {
+        return reply(request, 405, json!({}), None);
+    }
+    if route == "/hashid" {
+        let origin = request
+            .headers()
+            .iter()
+            .find(|h| h.field.equiv("Origin"))
+            .map(|h| h.value.as_str().to_string())
+            .filter(|o| ORIGINS.contains(&o.as_str()));
+        return reply(request, 200, json!({ "answers": answers(hashes, &params) }), origin.as_deref());
+    }
+    let found = match route.as_str() {
+        "/crtsh" => crtsh(&params),
+        "/wayback" => wayback(&params),
+        "/walmart" => walmart(&params),
+        "/bing-shopping" => bing_shopping(&params),
+        "/site" => site(&params),
+        "/shopping" => shopping(&params),
+        _ => return reply(request, 404, json!({}), None),
+    };
+    match found {
+        Ok(results) => reply(request, 200, json!({ "results": results }), None),
+        Err(Fail::Input) => reply(request, 400, json!({ "results": [] }), None),
+        Err(Fail::Upstream(why)) => {
+            eprintln!("{route}: {why}");
+            reply(request, 502, json!({}), None)
+        }
+    }
+}
+
+fn main() {
+    let hashes = env::var("HASHCAT_MODES").ok().and_then(|p| Hashes::load(&p)).map(Arc::new);
+    if hashes.is_none() {
+        eprintln!("searxng-engines: no hashcat modes, hash names are off");
+    }
+    let addr = env::var("SEARXNG_ENGINES_ADDR").unwrap_or_else(|_| "127.0.0.1:8890".into());
+    let server = Arc::new(Server::http(&addr).expect("searxng-engines: cannot bind"));
+    let workers: Vec<_> = (0..WORKERS)
+        .map(|_| {
+            let server = Arc::clone(&server);
+            let hashes = hashes.clone();
+            thread::spawn(move || {
+                while let Ok(request) = server.recv() {
+                    handle(request, hashes.as_deref());
+                }
+            })
+        })
+        .collect();
+    for worker in workers {
+        let _ = worker.join();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn params(pairs: &[(&str, &str)]) -> HashMap<String, String> {
+        pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect()
+    }
+
+    #[test]
+    fn site_rejects_bad_input() {
+        let bad = [
+            vec![("q", "x"), ("base", "bing"), ("sites", "a.com")],
+            vec![("q", "x"), ("base", "yandex"), ("sites", "a.com,evil site.com")],
+            vec![("q", "x"), ("base", "yandex"), ("sites", "a.com) OR (site:b.com")],
+            vec![("q", "x"), ("base", "yandex"), ("sites", "")],
+            vec![("q", ""), ("base", "yandex"), ("sites", "a.com")],
+            vec![("q", "x"), ("base", "yandex"), ("sites", "a.com"), ("lang", "en&engines=bing")],
+        ];
+        for pairs in bad {
+            assert!(matches!(site(&params(&pairs)), Err(Fail::Input)), "{pairs:?}");
+        }
+        let long = "a".repeat(MAX_QUERY + 1);
+        assert!(matches!(walmart(&params(&[("q", &long)])), Err(Fail::Input)));
+        assert!(matches!(walmart(&params(&[("q", "tv"), ("page", "9999")])), Err(Fail::Input)));
+        assert!(matches!(crtsh(&params(&[("q", "a.com; rm -rf /")])), Err(Fail::Input)));
+        assert!(matches!(wayback(&params(&[("q", "a.com b")])), Err(Fail::Input)));
+    }
+
+    #[test]
+    fn site_filter() {
+        let sites = vec!["owasp.org".to_string(), "github.com/swisskyrepo".to_string()];
+        assert!(on_site("https://cheatsheetseries.owasp.org/x", &sites));
+        assert!(on_site("https://github.com/swisskyrepo/PayloadsAllTheThings", &sites));
+        assert!(!on_site("https://github.com/other/repo", &sites));
+        assert!(!on_site("https://notowasp.org/", &sites));
+        assert!(!on_site("https://owasp.org.evil.com/", &sites));
+        assert_eq!(limited("xss", "yandex", &sites), "xss (site:owasp.org | site:github.com/swisskyrepo)");
+        assert_eq!(limited("xss", "duckduckgo", &sites[..1]), "xss site:owasp.org");
+    }
+
+    #[test]
+    fn decoders() {
+        assert_eq!(b64("aGVsbG8gd29ybGQ").unwrap(), b"hello world");
+        assert!(b64("a").is_none());
+        assert!(b64("ab!c").is_none());
+        let found = decode("01101000 01101001 01101000 01101001");
+        assert_eq!(found, vec![("Binary decoded", "hihi".to_string())]);
+        let found = decode("68:65:6c:6c:6f");
+        assert_eq!(found, vec![("Hex decoded", "hello".to_string())]);
+        let jwt = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0In0.sig";
+        assert_eq!(decode(jwt).len(), 2);
+    }
+
+    #[test]
+    fn shopping_order() {
+        let item = |title: &str, price: &str| product(format!("https://x/{title}"), title.into(), price.into(), Vec::new(), "https://x/p.jpg".into());
+        let found = vec![
+            item("PS5 Console", "$499.00"),
+            item("PS5 Sticker", "$4.99"),
+            item("PS5 Slim Console", "$399.99"),
+            item("Xbox Series X", "$1,299.00"),
+            item("PS5 Digital Console", ""),
+        ];
+        let titles: Vec<String> = by_price("ps5", found).iter().map(|r| text(&r["title"])).collect();
+        assert_eq!(titles, ["PS5 Slim Console", "PS5 Console", "PS5 Sticker", "Xbox Series X", "PS5 Digital Console"]);
+        assert_eq!(price_value("$1,299.99 (was $1,499)"), Some(1299.99));
+        assert_eq!(price_value("free"), None);
+        assert!(has_all("Apple AirPods Pro (2nd Generation)", &words("airpods pro 2")));
+        assert!(!has_all("Wireless Ear Buds Air Buds Pro (2nd Generation)", &words("airpods pro 2")));
+        assert!(has_all("Apple Air Pods Pro 2", &words("airpods pro 2")));
+        assert!(has_all("Playstation 5 Disc Console 1TB", &words("ps5 console")));
+        assert!(!has_all("Xbox Series X Console", &words("ps5 console")));
+    }
+}

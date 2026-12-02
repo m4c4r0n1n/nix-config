@@ -1,0 +1,20 @@
+{% if 'shopping' in selected_categories %}
+<script>
+document.addEventListener("DOMContentLoaded", () => {
+  const price = /^(\$[\d,]+(?:\.\d+)?(?: \(was \$[\d,]+(?:\.\d+)?\))?)(?: · )?/;
+  for (const content of document.querySelectorAll("#urls article.result p.content")) {
+    const found = content.textContent.trim().match(price);
+    if (!found) continue;
+    const tag = document.createElement("strong");
+    tag.className = "shop-price";
+    tag.textContent = found[1];
+    const rest = document.createElement("span");
+    rest.textContent = content.textContent.trim().slice(found[0].length);
+    content.replaceChildren(tag, rest);
+  }
+});
+</script>
+<style>
+#urls .shop-price { display: block; font-size: 1.15em; font-weight: 700; color: var(--wall-text, inherit); }
+</style>
+{% endif %}

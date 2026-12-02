@@ -1,0 +1,42 @@
+<script>
+(() => {
+  const params = new URLSearchParams(location.search);
+  const q = (params.get("q") || "").trim();
+  if (!q || (params.get("pageno") || "1") !== "1") return;
+  fetch("http://127.0.0.1:8890/hashid?q=" + encodeURIComponent(q), { cache: "no-store" })
+    .then(r => (r.ok ? r.json() : { answers: [] }))
+    .then(({ answers }) => {
+      if (!answers || !answers.length) return;
+      let box = document.getElementById("answers");
+      if (!box) {
+        box = document.createElement("div");
+        box.id = "answers";
+        box.setAttribute("role", "complementary");
+        box.setAttribute("aria-labelledby", "answers-title");
+        const title = document.createElement("h4");
+        title.className = "title";
+        title.id = "answers-title";
+        title.textContent = "Answers : ";
+        box.append(title);
+        document.getElementById("results")?.prepend(box);
+      }
+      for (const { answer, url } of answers) {
+        const row = document.createElement("div");
+        row.className = "answer";
+        const text = document.createElement("span");
+        text.textContent = answer;
+        row.append(text);
+        if (url) {
+          const link = document.createElement("a");
+          link.href = url;
+          link.className = "answer-url";
+          link.rel = "noreferrer";
+          link.textContent = new URL(url).hostname;
+          row.append(link);
+        }
+        box.append(row);
+      }
+    })
+    .catch(() => {});
+})();
+</script>

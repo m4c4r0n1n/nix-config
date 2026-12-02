@@ -127,6 +127,11 @@
     {
       "type": "custom",
       "format": "\u001b[35m└────────────────────────────────────────────────────────────────┘\u001b[0m"
+    },
+    {
+      "type": "command",
+      "key": " ",
+      "text": "q=$(shuf -n1 \"$HOME/.config/fastfetch/quotes.txt\"); p=$(( (66 - ${#q}) / 2 )); printf '%*s\\033[3m%s\\033[0m\\n' $p '' \"$q\""
     }
   ]
 }

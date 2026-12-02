@@ -349,11 +349,13 @@ default_extent_fraction = 0.5
 # Rules combine in order, with later values overriding earlier ones.
 # https://docs.noctalia.dev/umbriel/window-rules/
 
-# Blur windows over the cached wallpaper blur. Set blur_optimized = false to
-# include overlapping windows behind them, at a GPU cost on every frame that
-# moves anything behind them.
+# Live blur: the shared cached wallpaper blur sometimes keeps a copy of a
+# window that was on screen when it was rebuilt (Discord showing through a
+# tiled Ghostty until the next rebuild). Tiled windows have only the wallpaper
+# behind them, so live blur shows just that.
 [[window_rule]]
 blur = true
+blur_optimized = false
 
 [[window_rule]]
 match.app_id = "^dev.noctalia.Noctalia$"
