@@ -7,6 +7,7 @@
 </p>
 
 ### Music
+<img width="1063" height="552" alt="image" src="https://github.com/user-attachments/assets/0fe0b260-0265-4724-8fb3-5c173ec803ef" />
 
 <table>
   <tr>
