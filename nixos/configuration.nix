@@ -10,14 +10,15 @@
       ./hardware-configuration.nix
     ] ++ lib.optional (builtins.pathExists ./local.nix) ./local.nix;   # this machine only, not in git
 
+  # A build from the git repo cannot see local.nix and would remove Docker, the site and SSH.
+  assertions = [{
+    assertion = builtins.pathExists ./local.nix;
+    message = "local.nix is missing, so this build would remove Docker, Shrimp Cat, cloudflared and SSH. Copy changed files into /etc/nixos and run: sudo nixos-rebuild switch --flake /etc/nixos#nixos";
+  }];
+
   # GRUB and the Pen-Pen theme live in penpen-boot.nix.
   boot.loader.timeout = null;
   boot.kernelModules = [ "bfq" ];
-  systemd.services.docker.serviceConfig = {
-    IOSchedulingClass = "idle";
-    CPUSchedulingPolicy = "idle";
-    Nice = 19;
-  };
   systemd.services.lactd.serviceConfig.IOSchedulingClass = "idle";
   systemd.services.NetworkManager-wait-online.enable = false;
   networking.modemmanager.enable = false;

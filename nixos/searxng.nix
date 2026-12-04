@@ -138,6 +138,8 @@ let
     const home = "${url}/";
     AboutNewTab.newTabURL = home;
     defaultPref("browser.startup.homepage", home);
+    defaultPref("browser.startup.page", 3);
+    defaultPref("zen.pinned-tab-manager.restore-pinned-tabs-to-pinned-url", true);
 
     const ready = browser =>
       browser.currentURI.spec === home && !browser.webProgress?.isLoadingDocument;
@@ -224,6 +226,7 @@ in
     faviconsSettings.favicons.cfg_schema = 1;
     settings = {
       use_default_settings = true;
+      general.instance_name = "Search";
       server = {
         bind_address = "127.0.0.1";
         port = 8888;
@@ -241,7 +244,7 @@ in
         formats = [ "html" "json" ];
       };
       ui = {
-        query_in_title = false;
+        query_in_title = true;
         center_alignment = true;
       };
       plugins."searx.plugins.oa_doi_rewrite.SXNGPlugin".active = true;
