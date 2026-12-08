@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Shrimp Cat tunnel (live)
+Comment=The tunnel connections to Cloudflare, and tunnel problems
+Path=/home/chrome/Projects/project-chat
+Exec=ghostty --title="Shrimp Cat tunnel (live)" -e node /home/chrome/Projects/project-chat/scripts/logview.mjs tunnel
+Icon=/home/chrome/Projects/project-chat/nixos/shrimpcat.png
+Terminal=false

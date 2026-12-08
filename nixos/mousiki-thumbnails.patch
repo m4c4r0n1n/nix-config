@@ -1,46 +1,6 @@
---- a/src/youtube_source.cpp
-+++ b/src/youtube_source.cpp
-@@ -33,7 +33,6 @@
- // gives us a title before we commit to a deterministic cache filename.
- static bool probe_title(const std::string& query, std::string& id, std::string& title, std::string& artist) {
-     ProcResult r = run_capture({"yt-dlp", "-4", "--no-warnings",
--                                "--extractor-args", "youtube:player_client=android;player_skip=webpage,configs,js",
-                                 "--match-filters", "categories *= 'Music' & duration >= 90",
-                                 "--flat-playlist", "--print", "%(id)s\t%(title)s\t%(uploader)s",
-                                 "ytsearch10:" + query});
-@@ -82,8 +81,9 @@
-         return std::nullopt;
-     }
-     const std::string url = "https://www.youtube.com/watch?v=" + id;
--    ProcResult r = yt_dlp_download({"-4", "--no-warnings", "--extractor-args", "youtube:player_client=android;player_skip=webpage,configs,js",
-+    ProcResult r = yt_dlp_download({"-4", "--no-warnings",
-                                     "-x", "-f", "bestaudio/best", "--audio-format", "opus", "--audio-quality", "0",
-+                                    "--embed-thumbnail", "--convert-thumbnails", "jpg",
-                                     "-o", ytdlp_template_literal(path_utf8(cached.parent_path() / cached.stem())) + ".%(ext)s"}, url);
- 
-     if (!cache_.is_cached(key, "opus")) {
-@@ -114,6 +114,7 @@
-         if (auto hit = find_cached()) return SongResult{title, artist, *hit, true};
-         const fs::path stem = cache_.path_for(title, "opus");
-         ProcResult r = yt_dlp_download({"--no-warnings", "-x", "-f", "bestaudio/best",
-+                                       "--embed-thumbnail", "--convert-thumbnails", "jpg",
-                                        "-o", ytdlp_template_literal(path_utf8(stem.parent_path() / stem.stem())) + ".%(ext)s"}, video_id);
-         if (auto got = find_cached()) return SongResult{title, artist, *got, false};
-         if (error_out) *error_out = "yt-dlp download failed:\n" + r.out;
-@@ -131,8 +132,9 @@
-         return std::nullopt;
-     }
-     const std::string url = "https://www.youtube.com/watch?v=" + video_id;
--    ProcResult r = yt_dlp_download({"-4", "--no-warnings", "--extractor-args", "youtube:player_client=android;player_skip=webpage,configs,js",
-+    ProcResult r = yt_dlp_download({"-4", "--no-warnings",
-                                     "-x", "-f", "bestaudio/best", "--audio-format", "opus", "--audio-quality", "0",
-+                                    "--embed-thumbnail", "--convert-thumbnails", "jpg",
-                                     "-o", ytdlp_template_literal(path_utf8(cached.parent_path() / cached.stem())) + ".%(ext)s"}, url);
- 
-     if (!cache_.is_cached(key, "opus")) {
 --- a/src/app_cover.cpp
 +++ b/src/app_cover.cpp
-@@ -143,7 +143,7 @@
+@@ -175,7 +175,7 @@
  }
  
  const CoverImage* App::player_cover() const {
@@ -49,3 +9,45 @@
      const TrackMetadata md = display_metadata();
      CoverRequest rq;
      rq.path = path_utf8(current_.path);
+--- a/src/youtube_source.cpp
++++ b/src/youtube_source.cpp
+@@ -35,7 +35,7 @@
+ // gives us a title before we commit to a deterministic cache filename.
+ static bool probe_title(const std::string& query, std::string& id, std::string& title, std::string& artist) {
+     ProcResult r =
+-        run_capture({"yt-dlp", "-4", "--no-warnings", "--extractor-args", "youtube:player_client=android;player_skip=webpage,configs,js", "--match-filters",
++        run_capture({"yt-dlp", "-4", "--no-warnings", "--match-filters",
+                      "categories *= 'Music' & duration >= 90", "--flat-playlist", "--print", "%(id)s\t%(title)s\t%(uploader)s", "ytsearch10:" + query});
+     if (!r.ok() || r.out.empty()) return false;
+ 
+@@ -82,8 +82,8 @@
+         return std::nullopt;
+     }
+     const std::string url = "https://www.youtube.com/watch?v=" + id;
+-    ProcResult r = yt_dlp_download({"-4", "--no-warnings", "--extractor-args", "youtube:player_client=android;player_skip=webpage,configs,js", "-x", "-f",
+-                                    "bestaudio/best", "--audio-format", "opus", "--audio-quality", "0", "-o",
++    ProcResult r = yt_dlp_download({"-4", "--no-warnings", "-x", "-f",
++                                    "bestaudio/best", "--audio-format", "opus", "--audio-quality", "0", "--embed-thumbnail", "--convert-thumbnails", "jpg", "-o",
+                                     ytdlp_template_literal(path_utf8(cached.parent_path() / cached.stem())) + ".%(ext)s"},
+                                    url);
+ 
+@@ -131,7 +131,7 @@
+         if (auto hit = find_cached()) return SongResult{title, artist, *hit, true};
+         const fs::path stem = cache_.path_for(title, "opus");
+         ProcResult r = yt_dlp_download(
+-            {"--no-warnings", "-x", "-f", "bestaudio/best", "-o", ytdlp_template_literal(path_utf8(stem.parent_path() / stem.stem())) + ".%(ext)s"}, video_id);
++            {"--no-warnings", "-x", "-f", "bestaudio/best", "--embed-thumbnail", "--convert-thumbnails", "jpg", "-o", ytdlp_template_literal(path_utf8(stem.parent_path() / stem.stem())) + ".%(ext)s"}, video_id);
+         if (auto got = find_cached()) return SongResult{title, artist, *got, false};
+         if (error_out) *error_out = "yt-dlp download failed:\n" + r.out;
+         return std::nullopt;
+@@ -160,8 +160,8 @@
+         }
+     }
+     const std::string url = "https://www.youtube.com/watch?v=" + video_id;
+-    ProcResult r = yt_dlp_download({"-4", "--no-warnings", "--extractor-args", "youtube:player_client=android;player_skip=webpage,configs,js", "-x", "-f",
+-                                    "bestaudio/best", "--audio-format", "opus", "--audio-quality", "0", "-o",
++    ProcResult r = yt_dlp_download({"-4", "--no-warnings", "-x", "-f",
++                                    "bestaudio/best", "--audio-format", "opus", "--audio-quality", "0", "--embed-thumbnail", "--convert-thumbnails", "jpg", "-o",
+                                     ytdlp_template_literal(path_utf8(cached.parent_path() / cached.stem())) + ".%(ext)s"},
+                                    url);
+ 

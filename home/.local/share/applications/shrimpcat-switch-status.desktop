@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Shrimp Cat - Switch status
+Comment=Shows which computer has the site
+Path=/home/chrome/Projects/project-chat
+Exec=ghostty --title="Shrimp Cat - Switch status" -e bash /home/chrome/Projects/project-chat/scripts/switch.sh status --pause
+Icon=/home/chrome/Projects/project-chat/nixos/shrimpcat.png
+Terminal=false

@@ -133,6 +133,7 @@
   nix.settings.experimental-features = [ "nix-command" "flakes" ];
   # Keeps /nix small enough for the root partition.
   nix.settings.auto-optimise-store = true;
+  boot.tmp.cleanOnBoot = true;
   nix.settings.min-free = 5368709120;
   nix.settings.max-free = 10737418240;
   nix.settings.max-jobs = 4;
@@ -174,7 +175,7 @@
 
   systemd.services.greetd.serviceConfig.Type = lib.mkForce "simple";
 
-  fileSystems = lib.genAttrs [ "/home/chrome/.cache" "/home/chrome/.config" "/home/chrome/.local/state" "/home/chrome/.local/share/fonts" "/home/chrome/.local/share/icons" "/home/chrome/.local/share/applications" "/home/chrome/.local/share/qalculate" ] (p: {
+  fileSystems = lib.genAttrs [ "/home/chrome/.cache" "/home/chrome/.config" "/home/chrome/.local/state" "/home/chrome/.local/share/fonts" "/home/chrome/.local/share/icons" "/home/chrome/.local/share/applications" "/home/chrome/.local/share/qalculate" "/home/chrome/Applications" "/home/chrome/Calibre Library" "/home/chrome/Codebases" "/home/chrome/Desktop" "/home/chrome/Documents" "/home/chrome/Downloads" "/home/chrome/Music" "/home/chrome/Pictures" "/home/chrome/Projects" "/home/chrome/Videos" "/home/chrome/nix-brain" "/home/chrome/second-brain" ] (p: {
     device = "/ssd" + lib.removePrefix "/home" p;
     fsType = "none";
     options = [ "bind" ];
@@ -212,6 +213,7 @@
     alsa.enable = true;
     alsa.support32Bit = true;
     pulse.enable = true;
+    extraLv2Packages = [ pkgs.lsp-plugins ];
   };
 
   environment.systemPackages = with pkgs; [
@@ -264,7 +266,38 @@
     adw-gtk3
     ghidra
     uv
+    fd
+    ffmpeg
+    gcc
+    gnumake
+    imagemagick
+    lazygit
+    libnotify
+    mpvpaper
+    nodejs
+    python3
+    ripgrep
+    socat
+    steamcmd
+    tesseract
+    tree-sitter
+    unzip
+    w3m
+    wf-recorder
+    xclip
+    yt-dlp
+    (symlinkJoin {
+      name = "quickshell";
+      paths = [ quickshell ];
+      nativeBuildInputs = [ makeWrapper ];
+      postBuild = ''
+        for f in $out/bin/*; do
+          wrapProgram "$f" --prefix QML_IMPORT_PATH : ${qt6.qt5compat}/lib/qt-6/qml
+        done
+      '';
+    })
   ];
+  environment.etc."anime4k".source = pkgs.anime4k;
   virtualisation.podman.enable = true;
 
   programs.starship.enable = true;
@@ -281,6 +314,7 @@
   programs.steam.enable = true;
   services.lact.enable = true;
   programs.thunar.enable = true;
+  systemd.user.services.thunar.wantedBy = [ "graphical-session.target" ];
   # Custom folder icons for Anime, Manga and Projects.
   nixpkgs.overlays = [
     (final: prev: {

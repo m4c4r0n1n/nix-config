@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Shrimp Cat - Switch to Fedora
+Comment=Moves the site to the Fedora laptop
+Path=/home/chrome/Projects/project-chat
+Exec=ghostty --title="Shrimp Cat - Switch to Fedora" -e bash /home/chrome/Projects/project-chat/scripts/switch.sh to-fedora --pause
+Icon=/home/chrome/Projects/project-chat/nixos/shrimpcat.png
+Terminal=false

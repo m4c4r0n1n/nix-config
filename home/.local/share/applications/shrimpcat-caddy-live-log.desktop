@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Shrimp Cat refused (live)
+Comment=Refused requests: address, country, why, page. And Caddy problems.
+Path=/home/chrome/Projects/project-chat
+Exec=ghostty --title="Shrimp Cat refused (live)" -e node /home/chrome/Projects/project-chat/scripts/logview.mjs caddy
+Icon=/home/chrome/Projects/project-chat/nixos/shrimpcat.png
+Terminal=false

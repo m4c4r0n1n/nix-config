@@ -36,7 +36,7 @@ case ${1:-} in
     echo $! > "$state"; echo "$file" > "$state.file"; disown
     sleep 0.4
     if running; then
-      QML_IMPORT_PATH="$HOME/.nix-profile/lib/qt-6/qml" setsid qs -p "$HOME/.config/quickshell/shot-stop" >/dev/null 2>&1 &
+      setsid qs -p "$HOME/.config/quickshell/shot-stop" >/dev/null 2>&1 &
       echo $! > "$state.btn"; disown
       # If the recorder dies, close the Stop button and report it.
       ( while running; do sleep 0.5; done; [[ -e $state && ! -e $state.stopping ]] && "$0" stop ) >/dev/null 2>&1 &

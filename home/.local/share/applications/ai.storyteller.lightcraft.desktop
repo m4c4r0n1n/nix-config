@@ -2,7 +2,7 @@
 Type=Application
 Name=LightCraft
 Comment=Photo library and raw development
-Exec="/home/chrome/Applications/lightcraft-0.21.1-linux-x86_64.AppImage" %F
+Exec="/home/chrome/Applications/lightcraft-0.22.0-linux-x86_64.AppImage" %F
 Icon=ai.storyteller.lightcraft
 Terminal=false
 Categories=Graphics;2DGraphics;RasterGraphics;Photography;

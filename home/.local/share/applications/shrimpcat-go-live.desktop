@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Shrimp Cat - Go Live
+Comment=Runs the site and ShrimpGit here, and stops them on the other computers
+Path=/home/chrome/Projects/project-chat
+Exec=ghostty --title="Shrimp Cat - Go Live" -e bash /home/chrome/Projects/project-chat/scripts/switch.sh to-desktop --pause
+Icon=/home/chrome/Projects/project-chat/nixos/shrimpcat.png
+Terminal=false

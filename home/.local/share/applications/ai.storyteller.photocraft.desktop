@@ -3,7 +3,7 @@ Type=Application
 Name=PhotoCraft
 GenericName=Image Editor
 Comment=Edit photos and layered PSD documents
-Exec="/home/chrome/Applications/photocraft-0.23.1-linux-x86_64.AppImage" %F
+Exec="/home/chrome/Applications/photocraft-0.24.3-linux-x86_64.AppImage" %F
 Icon=ai.storyteller.photocraft
 Terminal=false
 # The native runner does not complete desktop startup-notification handshakes.

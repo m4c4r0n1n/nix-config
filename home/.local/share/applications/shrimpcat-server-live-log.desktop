@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Shrimp Cat server (live log)
+Comment=The chat server log, as it happens
+Path=/home/chrome/Projects/project-chat
+Exec=ghostty --title="Shrimp Cat server (live log)" -e node /home/chrome/Projects/project-chat/scripts/logview.mjs server
+Icon=/home/chrome/Projects/project-chat/nixos/shrimpcat.png
+Terminal=false

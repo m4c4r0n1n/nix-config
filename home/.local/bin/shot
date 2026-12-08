@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # Pressing the screenshot key while recording stops the recording.
 "$HOME/.local/bin/shot-record" running && exec "$HOME/.local/bin/shot-record" stop
-# Grab the screen first: the overlay takes focus, which closes open menus.
 dir=${XDG_RUNTIME_DIR:-/tmp}
+[ "$SHOT_LOCKED" = 1 ] || SHOT_LOCKED=1 exec flock -n -o "$dir/shot-run.lock" "$0" "$@"
+# Grab the screen first: the overlay takes focus, which closes open menus.
 umask 077
 hide=1
 grep -q '"hideCursor": *false' "${XDG_CONFIG_HOME:-$HOME/.config}/quickshell/ryoshot.json" 2>/dev/null && hide=0
@@ -16,5 +17,4 @@ done < <(umbriel outputs | sed -n "s/^\([^ ]*\) \".*/\1/p")
 wait
 [ "$hide" = 1 ] && umbriel msg cursor-show >/dev/null 2>&1
 export RYOSHOT_FORCE_FALLBACK=1 SHOT_PRECAPTURED=1
-export QML_IMPORT_PATH="$HOME/.nix-profile/lib/qt-6/qml" QML2_IMPORT_PATH="$HOME/.nix-profile/lib/qt-6/qml"
-exec flock -n -o "$dir/shot-run.lock" qs -p "$HOME/.config/quickshell/shot"
+exec qs -p "$HOME/.config/quickshell/shot"

@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Shrimp Cat visitors (30 days)
+Comment=The last 30 days of visitors and of requests Caddy refused, as bar graphs
+Path=/home/chrome/Projects/project-chat
+Exec=ghostty --wait-after-command=true --title="Shrimp Cat visitors (30 days)" -e node /home/chrome/Projects/project-chat/scripts/logview.mjs report
+Icon=/home/chrome/Projects/project-chat/nixos/shrimpcat.png
+Terminal=false

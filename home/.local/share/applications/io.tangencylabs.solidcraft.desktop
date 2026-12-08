@@ -2,7 +2,7 @@
 Type=Application
 Name=SolidCraft
 Comment=Parametric 3D CAD
-Exec="/home/chrome/Applications/solidcraft-0.42.0-linux-x86_64.AppImage" %F
+Exec="/home/chrome/Applications/solidcraft-0.58.0-linux-x86_64.AppImage" %F
 Icon=io.tangencylabs.solidcraft
 Terminal=false
 Categories=Graphics;

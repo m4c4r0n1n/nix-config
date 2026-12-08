@@ -17,3 +17,14 @@ nix_spin_resume() {
 }
 add-zsh-hook preexec nix_spin_pause
 add-zsh-hook precmd nix_spin_resume
+
+nix_typed_file="${XDG_RUNTIME_DIR:-/tmp}/nix-typed-$$"
+nix_typed_replay() {
+  [[ -s $nix_typed_file ]] || return 0
+  local keys
+  IFS= read -r -d '' keys < $nix_typed_file
+  rm -f -- $nix_typed_file
+  zle -U "$keys"
+}
+autoload -Uz add-zle-hook-widget
+add-zle-hook-widget line-init nix_typed_replay

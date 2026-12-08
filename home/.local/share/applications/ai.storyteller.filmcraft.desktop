@@ -2,7 +2,7 @@
 Type=Application
 Name=FilmCraft
 Comment=Video editing, color and sound
-Exec="/home/chrome/Applications/filmcraft-0.20.1-linux-x86_64.AppImage" %F
+Exec="/home/chrome/Applications/filmcraft-0.21.1-linux-x86_64.AppImage" %F
 Icon=ai.storyteller.filmcraft
 Terminal=false
 Categories=AudioVideo;Video;AudioVideoEditing;

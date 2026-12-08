@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Shrimp Cat - Preview
+Comment=This PC's code with a copy of the data at http://127.0.0.1:3110. Check changes here before they go live.
+Path=/home/chrome/Projects/project-chat
+Exec=ghostty --title="Shrimp Cat - preview (close to stop it)" -e /home/chrome/Projects/project-chat/scripts/preview.sh
+Icon=/home/chrome/Projects/project-chat/nixos/shrimpcat.png
+Terminal=false

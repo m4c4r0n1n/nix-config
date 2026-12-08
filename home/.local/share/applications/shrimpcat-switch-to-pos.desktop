@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Shrimp Cat - Switch to POS
+Comment=Moves the site to the POS for the night
+Path=/home/chrome/Projects/project-chat
+Exec=ghostty --title="Shrimp Cat - Switch to POS" -e bash /home/chrome/Projects/project-chat/scripts/switch.sh to-pos --pause
+Icon=/home/chrome/Projects/project-chat/nixos/shrimpcat.png
+Terminal=false

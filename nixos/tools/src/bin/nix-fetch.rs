@@ -3,6 +3,7 @@ use std::collections::HashMap;
 use std::ffi::CString;
 use std::io::Write;
 use std::os::fd::FromRawFd;
+use std::os::unix::fs::OpenOptionsExt;
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::OnceLock;
@@ -20,6 +21,19 @@ type Rgb = (u8, u8, u8);
 
 fn frames_file() -> String {
     home() + "/.config/fastfetch/nix-spin.bin"
+}
+
+fn quote() -> Option<String> {
+    let text = fs::read_to_string(home() + "/.config/fastfetch/quotes.txt").ok()?;
+    let lines: Vec<&str> = text.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
+    let seed = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).ok()?.subsec_nanos() as usize;
+    Some(lines.get(seed % lines.len().max(1))?.to_string())
+}
+
+fn quote_line() -> Option<String> {
+    let q = quote()?;
+    let pad = 66usize.saturating_sub(q.chars().count()) / 2;
+    Some(format!("{}\x1b[3m{q}\x1b[0m", " ".repeat(pad)))
 }
 
 fn palette_file() -> String {
@@ -142,12 +156,13 @@ fn cursor_row() -> Option<usize> {
         raw.c_cc[libc::VTIME] = 0;
         libc::tcsetattr(0, libc::TCSANOW, &raw);
         let _ = write_all(b"\x1b[6n");
+        let report = bytes::Regex::new(r"\x1b\[(\d+);\d+R").unwrap();
         let mut reply = Vec::new();
         let end = Instant::now() + Duration::from_millis(300);
-        while Instant::now() < end && !reply.ends_with(b"R") {
+        while Instant::now() < end && !report.is_match(&reply) {
             let mut fd = libc::pollfd { fd: 0, events: libc::POLLIN, revents: 0 };
             if libc::poll(&mut fd, 1, 50) > 0 {
-                let mut buf = [0u8; 32];
+                let mut buf = [0u8; 256];
                 let n = libc::read(0, buf.as_mut_ptr().cast(), buf.len());
                 if n > 0 {
                     reply.extend_from_slice(&buf[..n as usize]);
@@ -155,8 +170,27 @@ fn cursor_row() -> Option<usize> {
             }
         }
         libc::tcsetattr(0, libc::TCSANOW, &saved);
-        let found = bytes::Regex::new(r"\[(\d+);\d+R").unwrap().captures(&reply)?;
-        std::str::from_utf8(&found[1]).ok()?.parse().ok()
+        let found = report.captures(&reply).map(|c| {
+            let row = std::str::from_utf8(&c[1]).ok().and_then(|r| r.parse().ok());
+            (c.get(0).unwrap().range(), row)
+        });
+        let row = found.as_ref().and_then(|(_, row)| *row);
+        if let Some((range, _)) = found {
+            reply.drain(range);
+        }
+        keep_typed(&reply);
+        row
+    }
+}
+
+fn keep_typed(keys: &[u8]) {
+    if keys.is_empty() {
+        return;
+    }
+    let path = format!("{}/nix-typed-{}", env::var("XDG_RUNTIME_DIR").unwrap_or_else(|_| "/tmp".into()), unsafe { libc::getppid() });
+    let file = fs::OpenOptions::new().append(true).create(true).mode(0o600).open(path);
+    if let Ok(mut file) = file {
+        let _ = file.write_all(keys);
     }
 }
 
@@ -256,15 +290,20 @@ fn main() {
         .output()
         .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
         .unwrap_or_default();
-    let info: Vec<&str> = info.trim_end_matches('\n').split('\n').collect();
+    let quote = quote_line();
+    let mut info: Vec<&str> = info.trim_end_matches('\n').split('\n').collect();
+    if let Some(q) = &quote {
+        info.insert(0, q);
+    }
     let Some(mut flake) = Flake::load() else {
         println!("{}", info.join("\n"));
         return;
     };
+    let column = flake.width.max(LOGO_COLUMNS) + 3;
     let tall = flake.rows.max(info.len()) + 1;
     let mut out = "\n".repeat(tall + 3) + &format!("\x1b[{}A", tall + 3);
     for line in &info {
-        out += &format!("\x1b[{}G{line}\n", flake.width.max(LOGO_COLUMNS) + 3);
+        out += &format!("\x1b[{}G{line}\n", column);
     }
     out += &format!("\x1b[{}A", info.len());
     for line in flake.lines(0) {

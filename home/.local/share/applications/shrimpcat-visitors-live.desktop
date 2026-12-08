@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Shrimp Cat visitors (live)
+Comment=Each visit and each request Caddy refuses, as it happens
+Path=/home/chrome/Projects/project-chat
+Exec=ghostty --title="Shrimp Cat visitors (live)" --copy-on-select=clipboard --keybind=performable:ctrl+c=copy_to_clipboard -e node /home/chrome/Projects/project-chat/scripts/logview.mjs visitors
+Icon=/home/chrome/Projects/project-chat/nixos/shrimpcat.png
+Terminal=false

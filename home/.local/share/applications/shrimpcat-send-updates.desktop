@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Shrimp Cat - Send updates
+Comment=Sends code changes to the computer that runs the site
+Path=/home/chrome/Projects/project-chat
+Exec=ghostty --title="Shrimp Cat - Send updates" -e bash /home/chrome/Projects/project-chat/scripts/switch.sh update --pause
+Icon=/home/chrome/Projects/project-chat/nixos/shrimpcat.png
+Terminal=false
