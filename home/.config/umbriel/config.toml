@@ -73,6 +73,8 @@ show_cheatsheet = false
  sdr_white = 400.0
  position = [0, 0]
  scale = 1.0
+# Workspaces 1 to 6 always exist; the keybinds create 7 to 9 when used and they go away once empty.
+ workspaces = ["1", "2", "3", "4", "5", "6"]
 # vrr = "fullscreen"
 # hdr = "auto"
 # sdr_transfer = "gamma22" # Or "srgb" for piecewise SDR decoding in HDR.
@@ -273,9 +275,9 @@ numlock_toggle = true
 "Mod+4" = "workspace-switch 4"
 "Mod+5" = "workspace-switch 5"
 "Mod+6" = "workspace-switch 6"
-"Mod+7" = "workspace-switch 7"
-"Mod+8" = "workspace-switch 8"
-"Mod+9" = "workspace-switch 9"
+"Mod+7" = "workspace-switch 7 --create"
+"Mod+8" = "workspace-switch 8 --create"
+"Mod+9" = "workspace-switch 9 --create"
 "Mod+Shift+1" = "window-move-to-workspace-silent 1"
 "Mod+Alt+1" = "window-move-to-workspace 1"
 "Mod+Shift+2" = "window-move-to-workspace-silent 2"
@@ -288,12 +290,12 @@ numlock_toggle = true
 "Mod+Alt+5" = "window-move-to-workspace 5"
 "Mod+Shift+6" = "window-move-to-workspace-silent 6"
 "Mod+Alt+6" = "window-move-to-workspace 6"
-"Mod+Shift+7" = "window-move-to-workspace-silent 7"
-"Mod+Alt+7" = "window-move-to-workspace 7"
-"Mod+Shift+8" = "window-move-to-workspace-silent 8"
-"Mod+Alt+8" = "window-move-to-workspace 8"
-"Mod+Shift+9" = "window-move-to-workspace-silent 9"
-"Mod+Alt+9" = "window-move-to-workspace 9"
+"Mod+Shift+7" = "window-move-to-workspace-silent 7 --create"
+"Mod+Alt+7" = "window-move-to-workspace 7 --create"
+"Mod+Shift+8" = "window-move-to-workspace-silent 8 --create"
+"Mod+Alt+8" = "window-move-to-workspace 8 --create"
+"Mod+Shift+9" = "window-move-to-workspace-silent 9 --create"
+"Mod+Alt+9" = "window-move-to-workspace 9 --create"
 
 # Scratchpad
 "Mod+Shift+Space" = { action = "window-move-to-scratchpad", repeat = false }

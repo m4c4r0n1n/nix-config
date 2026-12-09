@@ -213,7 +213,6 @@
     alsa.enable = true;
     alsa.support32Bit = true;
     pulse.enable = true;
-    extraLv2Packages = [ pkgs.lsp-plugins ];
   };
 
   environment.systemPackages = with pkgs; [
@@ -228,6 +227,7 @@
     koreader
     calibre
     qbittorrent
+    picard
     filezilla
     obs-studio
     gimp
@@ -325,6 +325,11 @@
   ];
   services.tumbler.enable = true;
   services.gvfs.enable = true;
+
+    qt = {
+      enable = true;
+      platformTheme = "qt5ct";
+    };
 
     fonts.packages = [ pkgs.nerd-fonts.jetbrains-mono ];
 

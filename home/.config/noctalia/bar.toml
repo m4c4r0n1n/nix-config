@@ -12,7 +12,28 @@ compositor_blur = false
 concave_edge_corners = false
 start = ["workspaces"]
 center = ["cava", "clock"]
-end = ["weather", "hdr", "cpu-temp", "gpu-temp", "media", "tray", "notifications", "warp", "network", "bluetooth", "volume", "brightness", "battery", "control-center", "session"]
+end = ["weather", "hdr", "group:temps", "media", "group:apps", "group:net", "group:controls", "group:power"]
+
+[[bar.default.capsule_group]]
+id = "temps"
+members = ["cpu-temp", "gpu-temp"]
+
+[[bar.default.capsule_group]]
+id = "apps"
+members = ["tray", "notifications"]
+
+# WARP lives here only: the Cloudflare tray app is hidden below as a duplicate of the warp button.
+[[bar.default.capsule_group]]
+id = "net"
+members = ["warp", "network", "bluetooth"]
+
+[[bar.default.capsule_group]]
+id = "controls"
+members = ["volume", "brightness", "battery"]
+
+[[bar.default.capsule_group]]
+id = "power"
+members = ["control-center", "session"]
 
 [bar.default.dead_zone]
 click_through = true
@@ -68,3 +89,6 @@ tooltip = "WARP is off. Click to turn on"
 
 [widget.warp.actions]
 left = "exec /home/chrome/.local/bin/warp-toggle"
+
+[widget.tray]
+hidden = ["zero-trust-client"]

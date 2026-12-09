@@ -37,6 +37,11 @@ path = "/home/chrome/Videos"
 icon = "folder-videos"
 
 [[places]]
+name = "Anime"
+path = "/home/chrome/Anime"
+icon = "folder-videos"
+
+[[places]]
 name = "Manga"
 path = "/home/chrome/Manga"
 icon = "folder-pictures"
