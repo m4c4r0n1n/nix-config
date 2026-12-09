@@ -227,7 +227,7 @@
     koreader
     calibre
     qbittorrent
-    picard
+    ffmpegthumbnailer
     filezilla
     obs-studio
     gimp

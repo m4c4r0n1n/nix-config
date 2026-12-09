@@ -17,4 +17,4 @@ height = 640
 placement = "floating"
 position = "center"
 keyboard_focus = "exclusive"
-capture_keys = ["left", "right", "up", "down", "return", "escape", "tab"]
+capture_keys = ["left", "right", "up", "down", "return", "escape", "tab", "f"]

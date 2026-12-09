@@ -11,6 +11,14 @@ local RIGHT_W = 360
 local SIZES = { 640, 300, 220, 160, 120 }
 local FADES = { 1, 0.65, 0.45, 0.3, 0.2 }
 local ORDER = { "red", "orange", "yellow", "green", "teal", "sky", "blue", "purple", "magenta", "pink", "dark", "light" }
+-- mpv cannot tile and linux-wallpaperengine can neither tile nor center, so those kinds offer less.
+local FILLS = {
+  static = { "center", "crop", "fit", "stretch", "repeat", "span" },
+  live = { "center", "crop", "fit", "stretch" },
+  wpe = { "crop", "fit", "stretch" },
+}
+local PREVIEW_W = 320
+local PREVIEW_H = 190
 
 local mode = "local"
 local entries = {}
@@ -21,8 +29,26 @@ local scope = "all"
 local group = "all"
 local pos = 1
 local wanted = nil
+local fill = "crop"
 
 local render
+
+local function fillsFor(kind)
+  local list = FILLS[kind] or FILLS.wpe
+  if kind == "static" and #noctalia.outputs() < 2 then
+    return { table.unpack(list, 1, 5) }
+  end
+  return list
+end
+
+local function fillFor(kind)
+  for _, f in fillsFor(kind) do
+    if f == fill then
+      return f
+    end
+  end
+  return "crop"
+end
 
 local function hexToRgb(hex)
   local v = tonumber(string.sub(hex, 1, 6), 16) or 0
@@ -129,14 +155,16 @@ local function apply(item)
   if item == nil then
     return
   end
-  if item.kind == "static" then
-    noctalia.runAsync({ "noctalia", "msg", "wallpaper-set", item.key })
-  elseif item.kind == "live" then
-    noctalia.runAsync({ "setsid", "-f", "wall-sites", "live-apply", item.key })
-  else
-    noctalia.runAsync({ "setsid", "-f", "wall-sites", "wpe-apply", item.key })
-  end
-  panel.close()
+  noctalia.runAsync({ "wall-sites", "fill", fillFor(item.kind) }, function()
+    if item.kind == "static" then
+      noctalia.runAsync({ "noctalia", "msg", "wallpaper-set", item.key })
+    elseif item.kind == "live" then
+      noctalia.runAsync({ "setsid", "-f", "wall-sites", "live-apply", item.key })
+    else
+      noctalia.runAsync({ "setsid", "-f", "wall-sites", "wpe-apply", item.key })
+    end
+    panel.close()
+  end, 15000)
 end
 
 local function parse(stdout)
@@ -357,6 +385,73 @@ local function center(list, current)
   })
 end
 
+local function screenSize()
+  local best = nil
+  for _, o in noctalia.outputs() do
+    if best == nil or o.focused then
+      best = o
+    end
+  end
+  if best == nil then
+    return 1920, 1080
+  end
+  return best.width * best.scale, best.height * best.scale
+end
+
+local function screen(current, path, bg)
+  local w, h = PREVIEW_W, PREVIEW_H
+  if path == "" then
+    return ui.box({ width = w, height = h, fill = bg })
+  end
+  local f = fillFor(current.kind)
+  local back = noctalia.getSetting("wallpaper.fill_color")
+  if type(back) ~= "string" or back == "" then
+    back = "#000000"
+  end
+  if f == "fit" then
+    return ui.column({ width = w, height = h, fill = back }, { ui.image({ path = path, width = w, height = h, fit = "contain" }) })
+  elseif f == "stretch" then
+    return ui.image({ path = path, width = w, height = h, fit = "stretch" })
+  end
+  local iw, ih = string.match(current.meta, "^(%d+)x(%d+)")
+  if (f == "center" or f == "repeat") and iw then
+    local sw, sh = screenSize()
+    local tw = math.max(4, math.floor(tonumber(iw) * w / sw))
+    local th = math.max(4, math.floor(tonumber(ih) * h / sh))
+    if f == "center" then
+      return ui.column({ width = w, height = h, align = "center", justify = "center", clip = true, fill = back }, {
+        ui.image({ path = path, width = tw, height = th, fit = "stretch" }),
+      })
+    end
+    local rows = {}
+    for _ = 1, math.min(8, math.ceil(h / th)) do
+      local tiles = {}
+      for _ = 1, math.min(8, math.ceil(w / tw)) do
+        table.insert(tiles, ui.image({ path = path, width = tw, height = th, fit = "stretch" }))
+      end
+      table.insert(rows, ui.row({ gap = 0 }, tiles))
+    end
+    return ui.column({ width = w, height = h, gap = 0, clip = true }, rows)
+  end
+  return ui.image({ path = path, width = w, height = h, fit = "cover" })
+end
+
+local function fillRow(current, accent)
+  local on = fillFor(current.kind)
+  local opts = {}
+  for _, f in fillsFor(current.kind) do
+    table.insert(opts, ui.row({
+      key = "fill" .. f,
+      paddingH = 2,
+      onClick = function()
+        fill = f
+        render()
+      end,
+    }, { label(f, { color = if f == on then accent else FAINT }) }))
+  end
+  return ui.row({ gap = 12, align = "center", height = 26 }, opts)
+end
+
 local function colorsColumn(current)
   local rows = { label("COLORS", { color = FAINT, fontSize = 12 }) }
   for _, c in if current then current.colors else {} do
@@ -381,7 +476,7 @@ local function colorsColumn(current)
         ui.box({ width = 12, height = 6, radius = 3, fill = DIVIDER }),
         ui.spacer({ flexGrow = 1 }),
       }),
-      if path ~= "" then ui.image({ path = path, width = 320, height = 190, fit = "cover" }) else ui.box({ width = 320, height = 190, fill = bg }),
+      screen(current, path, bg),
       ui.column({ gap = 4, width = 200, padding = 8, fill = bg .. "ee", border = accent, borderWidth = 1, radius = 4, translateX = 16, translateY = -170 }, {
         ui.row({ gap = 0, align = "center" }, {
           ui.row({ fill = second, paddingH = 4 }, { label("~", { fontSize = 10, color = "#f0f0f0" }) }),
@@ -396,6 +491,9 @@ local function colorsColumn(current)
         }),
       }),
     }))
+    table.insert(rows, ui.box({ height = 14, width = 1 }))
+    table.insert(rows, label("FILL", { color = FAINT, fontSize = 12 }))
+    table.insert(rows, fillRow(current, accent))
   end
   return ui.column({ width = RIGHT_W, gap = 4, paddingH = 18, paddingV = 14 }, rows)
 end
@@ -435,8 +533,8 @@ render = function()
     counts = `┤ {totalIn("all")} walls · {totalIn("static")} still · {totalIn("live")} live ├`
   end
   local hints = if mode == "workshop"
-    then "┤ ←→ wallpaper · ↑↓ palette · ⏎ apply · esc ├"
-    else "┤ ←→ wallpaper · ↑↓ palette · tab still/live · ⏎ apply · esc ├"
+    then "┤ ←→ wallpaper · ↑↓ palette · f fill · ⏎ apply · esc ├"
+    else "┤ ←→ wallpaper · ↑↓ palette · tab still/live · f fill · ⏎ apply · esc ├"
   local side = ui.box({ width = 1, height = BODY_H, fill = LINE })
   local divider = ui.box({ width = 1, height = BODY_H - 28, fill = DIVIDER })
   panel.render(ui.column({ flexGrow = 1, gap = 0, fill = GLASS, paddingH = 10, paddingV = 6 }, {
@@ -486,6 +584,10 @@ local function step(chord)
     at = if chord == "up" then math.max(1, at - 1) else math.min(#groups, at + 1)
     group = groups[at]
     pos = 1
+    render()
+  elseif chord == "f" and list[pos] ~= nil then
+    local opts = fillsFor(list[pos].kind)
+    fill = opts[(table.find(opts, fillFor(list[pos].kind)) or 0) % #opts + 1]
     render()
   elseif chord == "tab" and mode ~= "workshop" then
     local list2 = scopes()
@@ -552,6 +654,8 @@ function onOpen(context)
   group = "all"
   pos = 1
   wanted = nil
+  local saved = noctalia.getSetting("wallpaper.fill_mode")
+  fill = if type(saved) == "string" then saved else "crop"
   for _, output in noctalia.outputs() do
     local path = noctalia.wallpaperPath(output.name)
     if wanted == nil and type(path) == "string" and path ~= "" then

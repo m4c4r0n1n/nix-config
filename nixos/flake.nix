@@ -39,6 +39,7 @@
 	 environment.systemPackages = [
 	   (nixpkgs-unstable.legacyPackages."x86_64-linux".netwatch.overrideAttrs (o: { checkFlags = (o.checkFlags or [ ]) ++ [ "--skip=sandbox::linux::tests::parser_layer_leaves_fast_open_and_autobind_open" ]; }))
 	   (nixpkgs-unstable.legacyPackages."x86_64-linux".ghostty.overrideAttrs (o: { patches = (o.patches or [ ]) ++ [ ./ghostty-drag-out.patch ]; }))
+	   (nixpkgs-unstable.legacyPackages."x86_64-linux".picard.overrideAttrs (o: { version = "3.0.6"; patches = [ ]; src = o.src.override { tag = "release-3.0.6"; hash = "sha256-vm4YUEF9CekhbHImKx9sYvVSQsEm0Iuq+MyV2uRdUJE="; }; }))
 	 ];
 	 nix.settings.extra-substituters = [
 	   "https://umbriel.cachix.org"

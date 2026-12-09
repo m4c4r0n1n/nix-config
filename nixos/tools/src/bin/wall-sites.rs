@@ -26,6 +26,8 @@ static STEAM_USER: LazyLock<String> = LazyLock::new(|| expand("~/.config/wall-si
 static WPE_LAST: LazyLock<String> = LazyLock::new(|| expand("~/.local/state/noctalia/wpe-last"));
 static WPE_HOLD: LazyLock<String> = LazyLock::new(|| format!("/run/user/{}/wpe-hold", uid()));
 const WPE_PATTERN: &str = "^(.*/)?[.]?linux-wallpaperengine --screen-root";
+const FILL_MODES: [&str; 6] = ["center", "crop", "fit", "stretch", "repeat", "span"];
+const MPV_OPTIONS: &str = "plugin_settings.\"noctalia/mpvpaper\".mpv_options";
 
 fn re(pattern: &str) -> Regex {
     Regex::new(pattern).unwrap()
@@ -229,11 +231,48 @@ fn wpe(query: &str, page: i64) -> Listing {
     Ok((1.max(catalog.len().div_ceil(WPE_PAGE) as i64), items))
 }
 
+fn noctalia_get(path: &str) -> String {
+    capture(Command::new("noctalia").args(["msg", "config-get", path]), Duration::from_secs(5))
+        .map(|s| s.trim().trim_matches('\'').to_string())
+        .unwrap_or_default()
+}
+
+// linux-wallpaperengine has no center or tile, so those crop like span does on one screen.
+fn wpe_scaling(mode: &str) -> &'static str {
+    match mode {
+        "fit" => "fit",
+        "stretch" => "stretch",
+        _ => "fill",
+    }
+}
+
+// mpv cannot tile a video, so repeat and span crop.
+fn mpv_fill(mode: &str) -> &'static str {
+    match mode {
+        "center" => "keepaspect=yes panscan=0 video-unscaled=yes",
+        "fit" => "keepaspect=yes panscan=0",
+        "stretch" => "keepaspect=no panscan=0",
+        _ => "keepaspect=yes panscan=1.0",
+    }
+}
+
+fn fill(mode: &str) -> Result<(), String> {
+    if !FILL_MODES.contains(&mode) {
+        return Err(format!("unknown fill mode {mode:?}, use one of: {}", FILL_MODES.join(" ")));
+    }
+    run_quiet("noctalia", &["msg", "config-set", "wallpaper.fill_mode", &format!("\"{mode}\"")]);
+    let mpv = mpv_fill(mode);
+    if noctalia_get(MPV_OPTIONS) != mpv {
+        run_quiet("noctalia", &["msg", "config-set", MPV_OPTIONS, &format!("\"{mpv}\"")]);
+    }
+    Ok(())
+}
+
 fn wpe_launch(id: &str) {
     let mut command = Command::new("linux-wallpaperengine");
     command
         .args(["--screen-root", "DP-1", "--bg", &format!("{}/{id}", *WPE_ITEMS), "--assets-dir", &WPE_ASSETS])
-        .args(["--scaling", "fill", "--silent"])
+        .args(["--scaling", wpe_scaling(&noctalia_get("wallpaper.fill_mode")), "--silent"])
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
@@ -465,6 +504,12 @@ fn main() {
         "wpe-stop" => wpe_stop(),
         "wpe-restore" => wpe_restore(),
         "live-apply" => live_apply(arg(2)),
+        "fill" => {
+            if let Err(e) = fill(arg(2)) {
+                eprintln!("wall-sites: {e}");
+                std::process::exit(2);
+            }
+        }
         site => {
             let lister: fn(&str, i64) -> Listing = match site {
                 "motionbgs" => motionbgs,
@@ -474,7 +519,7 @@ fn main() {
                 "steam" => steam,
                 _ => {
                     eprintln!("usage: wall-sites <motionbgs|livebgs|moewalls|wpe|steam> PAGE [QUERY...]");
-                    eprintln!("       wall-sites <preview|steam-fetch|video-fetch|wpe-apply|wpe-stop|wpe-restore|live-apply> ...");
+                    eprintln!("       wall-sites <preview|steam-fetch|video-fetch|wpe-apply|wpe-stop|wpe-restore|live-apply|fill> ...");
                     std::process::exit(2);
                 }
             };
@@ -499,5 +544,28 @@ fn main() {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fill_rejects_unknown_modes() {
+        for bad in ["", "bogus", "Crop", "crop\" panscan=9", "stretch\nfit", "../crop"] {
+            assert!(fill(bad).is_err(), "{bad:?} was accepted");
+        }
+    }
+
+    #[test]
+    fn every_mode_maps_for_video_and_workshop() {
+        for mode in FILL_MODES {
+            assert!(["fill", "fit", "stretch"].contains(&wpe_scaling(mode)));
+            assert!(mpv_fill(mode).starts_with("keepaspect="));
+        }
+        assert_eq!(wpe_scaling("crop"), "fill");
+        assert_eq!(mpv_fill("stretch"), "keepaspect=no panscan=0");
+        assert!(mpv_fill("center").contains("video-unscaled=yes"));
     }
 }
