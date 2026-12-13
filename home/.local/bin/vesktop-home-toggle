@@ -2,11 +2,11 @@
 set -euo pipefail
 file="$HOME/.config/vesktop/sessionData/vencordFiles/vencordDesktopRenderer.js"
 [ -f "$file" ] || exit 0
-grep -q 'nana-home-toggle-13' "$file" && exit 0
+grep -q 'nana-home-toggle-14' "$file" && exit 0
 sed -i '/^;(() => {$/,$d' "$file"
 cat >> "$file" <<'JS'
 ;(() => {
-  const marker = "nana-home-toggle-13";
+  const marker = "nana-home-toggle-14";
   if (window[marker]) return;
   window[marker] = true;
   const key = "nana-home-toggle";
@@ -182,6 +182,51 @@ cat >> "$file" <<'JS'
     });
   };
   addCopy();
+  const messageRow = 'li[id^="chat-messages"]';
+  let hold = null;
+  let passing = false;
+  let px = 0;
+  let py = 0;
+  const releaseHold = () => {
+    if (!hold) return;
+    const { li, from, timer } = hold;
+    clearTimeout(timer);
+    hold = null;
+    const inside = px >= 0 && py >= 0 && px < innerWidth && py < innerHeight;
+    const to = inside ? document.elementFromPoint(px, py) : null;
+    if (to && li.contains(to)) return;
+    passing = true;
+    from.dispatchEvent(new MouseEvent("mouseout", { bubbles: true, relatedTarget: to, clientX: px, clientY: py }));
+    to?.dispatchEvent(new MouseEvent("mouseover", { bubbles: true, relatedTarget: from, clientX: px, clientY: py }));
+    passing = false;
+  };
+  document.addEventListener("mousemove", event => {
+    px = event.clientX;
+    py = event.clientY;
+    if (hold && py < hold.bar.getBoundingClientRect().top - 12) releaseHold();
+  }, true);
+  window.addEventListener("mouseout", event => {
+    if (passing) return;
+    if (hold) {
+      if (!hold.li.contains(event.relatedTarget)) event.stopImmediatePropagation();
+      return;
+    }
+    const li = event.target.closest?.(messageRow);
+    if (!li || li.contains(event.relatedTarget)) return;
+    const bar = li.querySelector('[class*="buttonsInner_"]');
+    if (!bar || event.clientY > li.getBoundingClientRect().top + 2) return;
+    event.stopImmediatePropagation();
+    hold = { li, bar, from: event.target, timer: setTimeout(releaseHold, 1000) };
+  }, true);
+  window.addEventListener("mouseover", event => {
+    if (passing || !hold) return;
+    if (hold.li.contains(event.target)) {
+      clearTimeout(hold.timer);
+      hold = null;
+      return;
+    }
+    event.stopImmediatePropagation();
+  }, true);
   const begin = () => window.Vencord?.Webpack?.onceReady?.then(start);
   if (window.Vencord?.Webpack?.onceReady) begin();
   else setTimeout(begin, 1000);

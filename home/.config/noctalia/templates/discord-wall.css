@@ -63,12 +63,20 @@ body:has(#app-mount)::before {
 }
 .mouse-mode #app-mount .message_SY_P2T:hover,
 #app-mount .message_SY_P2T.selected_SY_P2T {
-  background-color: color-mix(in srgb, {{colors.surface.default.hex}
+  background-color: color-mix(in srgb, {{colors.surface.default.hex}} 75%, transparent) !important;
+}
 
 #app-mount .buttons_SY_P2T {
   top: auto !important;
   bottom: calc(100% + 2px) !important;
-}} 75%, transparent) !important;
+}
+#app-mount .buttons_SY_P2T::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 100%;
+  height: 8px;
 }
 
 * {

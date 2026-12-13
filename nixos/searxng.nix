@@ -1,4 +1,4 @@
-{ zen-browser, nixpkgs-unstable }:
+{ zen-browser, nixpkgs-unstable, dev-filter }:
 { pkgs, lib, ... }:
 let
   url = "http://127.0.0.1:8888";
@@ -38,6 +38,15 @@ let
     };
   # Site lists go through Yandex: each one sent to Google too got Google suspended for the main search.
   weigh = weight: names: map (name: { inherit name weight; }) names;
+  # Copycat and SEO spam hosts from https://github.com/quenhus/uBlock-Origin-dev-filter (data/*.txt, uBlacklist lines "*://host/*"; path-only entries skipped).
+  spamHosts = lib.unique (lib.concatMap (list:
+    lib.concatMap (line:
+      let m = builtins.match "[*]://([*][.])?([^/*]+)/[*][[:space:]]*" line;
+      in lib.optional (m != null) (lib.elemAt m 1))
+      (lib.splitString "\n" (builtins.readFile "${dev-filter}/data/${list}.txt")))
+    [ "github_copycats" "npm_copycats" "seo_spam" "stackoverflow_copycats" "wikipedia_copycats" ]);
+  # One pattern instead of one per host: the plugin runs every pattern on every result.
+  spamPattern = "(^|\\.)(${lib.concatMapStringsSep "|" lib.escapeRegex spamHosts})$";
   hardened = {
     PrivateTmp = true;
     PrivateDevices = true;
@@ -235,6 +244,8 @@ in
         public_instance = false;
         image_proxy = true;
         method = "GET";
+        # Keeps result pages and proxied pictures out of Zen's disk cache; history still records the searches.
+        default_http_headers."Cache-Control" = "no-store";
       };
       search = {
         safe_search = 0;
@@ -250,48 +261,47 @@ in
       plugins."searx.plugins.oa_doi_rewrite.SXNGPlugin".active = true;
       hostnames = {
         low_priority = [
-          "(.*\\.)?quora\\.com$"
-          "(.*\\.)?answers\\.com$"
-          "(.*\\.)?ehow\\.com$"
-          "(.*\\.)?softonic\\.[a-z.]+$"
-          "(.*\\.)?brainly\\.[a-z.]+$"
-          "(.*\\.)?chegg\\.com$"
-          "(.*\\.)?coursehero\\.com$"
-          "(.*\\.)?geeksforgeeks\\.org$"
-          "(.*\\.)?w3schools\\.com$"
-          "(.*\\.)?tutorialspoint\\.com$"
-          "(.*\\.)?javatpoint\\.com$"
-          "(.*\\.)?code-examples\\.net$"
+          "^(.*\\.)?quora\\.com$"
+          "^(.*\\.)?answers\\.com$"
+          "^(.*\\.)?ehow\\.com$"
+          "^(.*\\.)?softonic\\.[a-z.]+$"
+          "^(.*\\.)?brainly\\.[a-z.]+$"
+          "^(.*\\.)?chegg\\.com$"
+          "^(.*\\.)?coursehero\\.com$"
+          "^(.*\\.)?geeksforgeeks\\.org$"
+          "^(.*\\.)?w3schools\\.com$"
+          "^(.*\\.)?tutorialspoint\\.com$"
+          "^(.*\\.)?javatpoint\\.com$"
         ];
-        remove = [ "(.*\\.)?pinterest\\.[a-z.]+$" ];
+        remove = [ "^(.*\\.)?pinterest\\.[a-z.]+$" spamPattern ];
         high_priority = [
-          "(.*\\.)?wikipedia\\.org$"
-          "wiki\\.archlinux\\.org$"
-          "wiki\\.nixos\\.org$"
-          "search\\.nixos\\.org$"
-          "(.*\\.)?github\\.com$"
-          "(.*\\.)?stackoverflow\\.com$"
-          "(.*\\.)?stackexchange\\.com$"
-          "developer\\.mozilla\\.org$"
-          "book\\.hacktricks\\.wiki$"
-          "gtfobins\\.github\\.io$"
-          "gtfobins\\.org$"
-          "portswigger\\.net$"
-          "(.*\\.)?owasp\\.org$"
-          "attack\\.mitre\\.org$"
-          "(www\\.)?exploit-db\\.com$"
-          "0xdf\\.gitlab\\.io$"
-          "nvd\\.nist\\.gov$"
-          "(.*\\.)?tryhackme\\.com$"
-          "(.*\\.)?hackthebox\\.com$"
-          "(.*\\.)?hackthissite\\.org$"
-          "(.*\\.)?picoctf\\.org$"
-          "overthewire\\.org$"
-          "(www\\.)?root-me\\.org$"
-          "ctftime\\.org$"
-          "man7\\.org$"
-          "docs\\.rs$"
-          "doc\\.rust-lang\\.org$"
+          "^(.*\\.)?wikipedia\\.org$"
+          "^wiki\\.archlinux\\.org$"
+          "^wiki\\.nixos\\.org$"
+          "^search\\.nixos\\.org$"
+          "^(.*\\.)?github\\.com$"
+          "^(.*\\.)?stackoverflow\\.com$"
+          "^(.*\\.)?stackexchange\\.com$"
+          "^developer\\.mozilla\\.org$"
+          "^book\\.hacktricks\\.wiki$"
+          "^gtfobins\\.github\\.io$"
+          "^gtfobins\\.org$"
+          "^portswigger\\.net$"
+          "^(.*\\.)?owasp\\.org$"
+          "^attack\\.mitre\\.org$"
+          "^(www\\.)?exploit-db\\.com$"
+          "^0xdf\\.gitlab\\.io$"
+          "^nvd\\.nist\\.gov$"
+          "^(.*\\.)?tryhackme\\.com$"
+          "^(.*\\.)?hackthebox\\.com$"
+          "^(.*\\.)?hackthissite\\.org$"
+          "^(.*\\.)?picoctf\\.org$"
+          "^overthewire\\.org$"
+          "^(www\\.)?root-me\\.org$"
+          "^ctftime\\.org$"
+          "^man7\\.org$"
+          "^docs\\.rs$"
+          "^doc\\.rust-lang\\.org$"
         ];
       };
       engines = off [

@@ -1,5 +1,21 @@
 {
   "nodes": {
+    "dev-filter": {
+      "flake": false,
+      "locked": {
+        "lastModified": 1745524248,
+        "narHash": "sha256-umzL+DxrovSAgP3zWmhDXzeUoiarNuMCIV3y5kNGB/Y=",
+        "owner": "quenhus",
+        "repo": "uBlock-Origin-dev-filter",
+        "rev": "393af27d4d6daaf070035e7cd56d162dac36eef5",
+        "type": "github"
+      },
+      "original": {
+        "owner": "quenhus",
+        "repo": "uBlock-Origin-dev-filter",
+        "type": "github"
+      }
+    },
     "evangelion": {
       "flake": false,
       "locked": {
@@ -152,6 +168,7 @@
     },
     "root": {
       "inputs": {
+        "dev-filter": "dev-filter",
         "evangelion": "evangelion",
         "nixpkgs": "nixpkgs",
         "nixpkgs-unstable": "nixpkgs-unstable",

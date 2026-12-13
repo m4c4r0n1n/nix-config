@@ -20,13 +20,18 @@
 
   inputs.zen-browser.url = "github:0xc000022070/zen-browser-flake";
 
-  outputs = { self, nixpkgs, nixpkgs-unstable, umbriel, zen-browser, noctalia, evangelion, noctalia-greeter, ... }: {
+  inputs.dev-filter = {
+    url = "github:quenhus/uBlock-Origin-dev-filter";
+    flake = false;
+  };
+
+  outputs = { self, nixpkgs, nixpkgs-unstable, umbriel, zen-browser, noctalia, evangelion, noctalia-greeter, dev-filter, ... }: {
     nixosConfigurations.nixos = nixpkgs.lib.nixosSystem {
       system = "x86_64-linux";
       modules = [
         ./configuration.nix
         (import ./penpen-boot.nix evangelion)
-        (import ./searxng.nix { inherit zen-browser nixpkgs-unstable; })
+        (import ./searxng.nix { inherit zen-browser nixpkgs-unstable dev-filter; })
         noctalia-greeter.nixosModules.default
 	umbriel.nixosModules.default
 	noctalia.nixosModules.default
