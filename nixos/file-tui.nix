@@ -7,8 +7,8 @@ rustPlatform.buildRustPackage {
   src = fetchFromGitHub {
     owner = "m4c4r0n1n";
     repo = "file-tui";
-    rev = "5c01b23b14ca28d9dc591eee7d704fc0e9e33b2b";
-    hash = "sha256-PV1Rlcsi/roqmAXLqRhatoME02Qvy5aN29HYNRfIw0M=";
+    rev = "a3ec07f1a9afc65183698ef69f5565376e7319b1";
+    hash = "sha256-GcgKXdVtgTHC//HKufMA+dEVrD/vuPkYnepvYxLLSIU=";
   };
 
   cargoHash = "sha256-ZXB1oJx5llZPx/dcll4xTWV0t0Wl95Sfkt+srsu5nZg=";

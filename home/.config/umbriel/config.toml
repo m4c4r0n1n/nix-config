@@ -521,3 +521,7 @@ action = "overview-open"
 
 [animation.scratchpad]
 dim = 0.0
+
+[[window_rule]]
+match.title = "^Shrimp Cat"
+default_workspace = "2"

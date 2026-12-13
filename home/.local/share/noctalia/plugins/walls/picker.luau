@@ -10,7 +10,6 @@ local LEFT_W = 260
 local RIGHT_W = 360
 local SIZES = { 640, 300, 220, 160, 120 }
 local FADES = { 1, 0.65, 0.45, 0.3, 0.2 }
-local ORDER = { "red", "orange", "yellow", "green", "teal", "sky", "blue", "purple", "magenta", "pink", "dark", "light" }
 -- mpv cannot tile and linux-wallpaperengine can neither tile nor center, so those kinds offer less.
 local FILLS = {
   static = { "center", "crop", "fit", "stretch", "repeat", "span" },
@@ -23,6 +22,7 @@ local PREVIEW_H = 190
 local mode = "local"
 local entries = {}
 local palettes = {}
+local lastOut = nil
 local loading = false
 local errorText = ""
 local scope = "all"
@@ -167,34 +167,19 @@ local function apply(item)
   end, 15000)
 end
 
+-- Noctalia gives a callback 12 ms of CPU; parsing hundreds of lines in Luau went over, so the native JSON decoder does it.
 local function parse(stdout)
-  entries = {}
-  palettes = {}
-  for line in string.gmatch(stdout or "", "[^\n]+") do
-    local f = string.split(line, "\t")
-    if f[1] == "entry" and #f >= 8 then
-      local colors = {}
-      for part in string.gmatch(f[7], "[^,]+") do
-        local hex, share = string.match(part, "^(%x+):([%d%.]+)$")
-        if hex then
-          table.insert(colors, { hex = hex, share = tonumber(share) or 0 })
-        end
-      end
-      table.insert(entries, { kind = f[2], key = f[3], thumb = f[4], name = f[5], group = f[6], colors = colors, meta = f[8] })
-    elseif f[1] == "palette" and #f >= 4 then
-      local s = if f[2] == "wpe" then "wpe" else f[2]
-      palettes[s] = palettes[s] or {}
-      local hexes = {}
-      for hex in string.gmatch(f[5] or "", "[^,]+") do
-        table.insert(hexes, hex)
-      end
-      table.insert(palettes[s], { group = f[3], count = tonumber(f[4]) or 0, hexes = hexes })
-    end
+  local data = noctalia.json.decode(stdout or "")
+  if type(data) ~= "table" or type(data.entries) ~= "table" or type(data.palettes) ~= "table" then
+    return false
   end
+  entries = data.entries
+  palettes = data.palettes
+  return true
 end
 
 local function seekWanted()
-  if wanted == nil then
+  if wanted == nil or #entries == 0 then
     return
   end
   for i, e in filtered() do
@@ -219,7 +204,15 @@ local function load()
       render()
       return
     end
-    parse(result.stdout)
+    if result.stdout == lastOut then
+      return
+    end
+    if not parse(result.stdout) then
+      errorText = "The wallpaper list could not be read."
+      render()
+      return
+    end
+    lastOut = result.stdout
     keepGroup()
     seekWanted()
     clampPos()
@@ -521,6 +514,17 @@ local function scopeLabels(accent)
   return out
 end
 
+-- Wheel down or right moves to the next wallpaper, one per notch.
+local function wheel(_, steps)
+  local n = tonumber(steps) or 0
+  local count = #filtered()
+  if n == 0 or count == 0 then
+    return
+  end
+  pos = math.clamp(pos + (if n > 0 then math.ceil(n) else math.floor(n)), 1, count)
+  render()
+end
+
 render = function()
   local list = filtered()
   clampPos()
@@ -537,7 +541,7 @@ render = function()
     else "┤ ←→ wallpaper · ↑↓ palette · tab still/live · f fill · ⏎ apply · esc ├"
   local side = ui.box({ width = 1, height = BODY_H, fill = LINE })
   local divider = ui.box({ width = 1, height = BODY_H - 28, fill = DIVIDER })
-  panel.render(ui.column({ flexGrow = 1, gap = 0, fill = GLASS, paddingH = 10, paddingV = 6 }, {
+  panel.render(ui.column({ flexGrow = 1, gap = 0, fill = GLASS, paddingH = 10, paddingV = 6, onScroll = wheel }, {
     border(scopeLabels(accent), { label(counts) }),
     ui.row({ gap = 0, align = "center", height = BODY_H }, {
       side,
@@ -648,6 +652,7 @@ function onOpen(context)
   if want ~= mode then
     entries = {}
     palettes = {}
+    lastOut = nil
     mode = want
   end
   scope = if mode == "workshop" then "wpe" else "all"
@@ -662,6 +667,7 @@ function onOpen(context)
       wanted = path
     end
   end
+  seekWanted()
   render()
   load()
 end

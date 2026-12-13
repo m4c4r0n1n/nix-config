@@ -1,5 +1,5 @@
 use image::{imageops::FilterType, DynamicImage};
-use serde_json::Value;
+use serde_json::{json, Map, Value};
 use std::collections::HashMap;
 use std::path::Path;
 use std::process::{Command, Stdio};
@@ -220,7 +220,11 @@ fn decode_colors(text: &str) -> Vec<([u8; 3], f32)> {
         .collect()
 }
 
-fn palette_lines(scope: &str, members: &[(&str, Vec<([u8; 3], f32)>)]) -> Vec<String> {
+fn hex(c: [u8; 3]) -> String {
+    format!("{:02x}{:02x}{:02x}", c[0], c[1], c[2])
+}
+
+fn palettes(members: &[(&str, Vec<([u8; 3], f32)>)]) -> Vec<Value> {
     let mut groups: HashMap<&str, (usize, HashMap<u16, [f64; 4]>)> = HashMap::new();
     for (group, colors) in members {
         let slot = groups.entry(group).or_default();
@@ -241,8 +245,8 @@ fn palette_lines(scope: &str, members: &[(&str, Vec<([u8; 3], f32)>)]) -> Vec<St
         .map(|(g, n, bins)| {
             let mut top = top_colors(bins, 1.0, 5);
             top.sort_by_key(|(c, _)| c[0] as u32 * 299 + c[1] as u32 * 587 + c[2] as u32 * 114);
-            let hexes: Vec<String> = top.iter().map(|(c, _)| format!("{:02x}{:02x}{:02x}", c[0], c[1], c[2])).collect();
-            format!("palette\t{scope}\t{g}\t{n}\t{}", hexes.join(","))
+            let hexes: Vec<String> = top.iter().map(|(c, _)| hex(*c)).collect();
+            json!({ "group": g, "count": n, "hexes": hexes })
         })
         .collect()
 }
@@ -336,7 +340,7 @@ fn index(kinds: &[&str]) {
         .collect();
     saved.sort();
     let _ = fs::write(&index_file, saved.join("\n") + "\n");
-    let mut out = String::new();
+    let mut list = Vec::new();
     let mut members: Vec<(&str, &str, Vec<([u8; 3], f32)>)> = Vec::new();
     for e in &entries {
         let row = known.get(&format!("{}\t{}", e.kind, e.key));
@@ -344,23 +348,20 @@ fn index(kinds: &[&str]) {
             Some(r) => (r.thumb.as_str(), ORDER.iter().copied().find(|g| *g == r.group).unwrap_or("dark"), r.colors.as_str(), r.meta.as_str()),
             None => ("", "dark", "", ""),
         };
-        members.push((e.kind, group, decode_colors(colors)));
-        let fields = [e.kind, &e.key, thumb, &e.name, group, colors, meta].map(|f| f.replace(['\t', '\n'], " "));
-        out += "entry\t";
-        out += &fields.join("\t");
-        out.push('\n');
+        let colors = decode_colors(colors);
+        let shares: Vec<Value> = colors.iter().map(|(c, s)| json!({ "hex": hex(*c), "share": (*s as f64 * 10.0).round() / 10.0 })).collect();
+        list.push(json!({ "kind": e.kind, "key": e.key, "thumb": thumb, "name": e.name, "group": group, "colors": shares, "meta": meta }));
+        members.push((e.kind, group, colors));
     }
     let mut scopes: Vec<&str> = kinds.to_vec();
     scopes.push("all");
+    let mut by_scope = Map::new();
     for scope in scopes {
         let picked: Vec<(&str, Vec<([u8; 3], f32)>)> =
             members.iter().filter(|(k, _, _)| scope == "all" || *k == scope).map(|(_, g, c)| (*g, c.clone())).collect();
-        for line in palette_lines(scope, &picked) {
-            out += &line;
-            out.push('\n');
-        }
+        by_scope.insert(scope.to_string(), Value::Array(palettes(&picked)));
     }
-    print!("{out}");
+    print!("{}", json!({ "entries": list, "palettes": by_scope }));
 }
 
 fn main() {
@@ -418,9 +419,10 @@ mod tests {
 
     #[test]
     fn palette_skips_empty_groups() {
-        let lines = palette_lines("static", &[("sky", vec![([0x2d, 0x44, 0x5f], 60.0), ([0x10, 0x17, 0x20], 40.0)])]);
-        assert_eq!(lines.len(), 1);
-        assert!(lines[0].starts_with("palette\tstatic\tsky\t1\t"));
+        let list = palettes(&[("sky", vec![([0x2d, 0x44, 0x5f], 60.0), ([0x10, 0x17, 0x20], 40.0)])]);
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0]["group"], "sky");
+        assert_eq!(list[0]["count"], 1);
     }
 
     #[test]
