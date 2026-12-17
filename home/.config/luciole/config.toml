@@ -1,0 +1,4 @@
+[browser]
+# Same see-through background as Ghostty.
+background_opacity = 0.85
+color_scheme = "auto"

@@ -2,11 +2,12 @@
 set -euo pipefail
 file="$HOME/.config/vesktop/sessionData/vencordFiles/vencordDesktopRenderer.js"
 [ -f "$file" ] || exit 0
-grep -q 'nana-home-toggle-14' "$file" && exit 0
+! grep -q 'intl::COPY}),hint:' "$file" || sed -i 's/intl::COPY}),hint:/intl::COPY}),shortcut:/' "$file"
+grep -q 'nana-home-toggle-15' "$file" && exit 0
 sed -i '/^;(() => {$/,$d' "$file"
 cat >> "$file" <<'JS'
 ;(() => {
-  const marker = "nana-home-toggle-14";
+  const marker = "nana-home-toggle-15";
   if (window[marker]) return;
   window[marker] = true;
   const key = "nana-home-toggle";
@@ -167,21 +168,6 @@ cat >> "$file" <<'JS'
     joinGroups();
   };
   startJoin();
-  let picked = "";
-  document.addEventListener("contextmenu", () => { picked = document.getSelection()?.toString() ?? ""; }, true);
-  const addCopy = () => {
-    const menu = window.Vencord?.Api?.ContextMenu;
-    const { Menu, React } = window.Vencord?.Webpack?.Common ?? {};
-    if (!menu?.addContextMenuPatch || !Menu?.MenuItem || !Menu?.MenuGroup || !React) return setTimeout(addCopy, 500);
-    menu.addContextMenuPatch("message", children => {
-      const text = picked || (document.getSelection()?.toString() ?? "");
-      if (!text.trim()) return;
-      const copy = () => window.Vencord.Util?.copyToClipboard ? window.Vencord.Util.copyToClipboard(text) : navigator.clipboard.writeText(text);
-      children.unshift(React.createElement(Menu.MenuGroup, null,
-        React.createElement(Menu.MenuItem, { id: "nana-copy", label: "Copy", action: copy })));
-    });
-  };
-  addCopy();
   const messageRow = 'li[id^="chat-messages"]';
   let hold = null;
   let passing = false;

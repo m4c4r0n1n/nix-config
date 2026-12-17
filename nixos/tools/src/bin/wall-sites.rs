@@ -18,12 +18,13 @@ const AGENT: &str = "Mozilla/5.0 (X11; Linux x86_64; rv:140.0) Gecko/20100101 Fi
 const LIVEBGS_PAGE: i64 = 24;
 const WPE_PAGE: usize = 24;
 
-static WPE_ITEMS: LazyLock<String> = LazyLock::new(|| expand("~/.local/share/Steam/steamapps/workshop/content/431960"));
+static WPE_ITEMS: LazyLock<String> = LazyLock::new(|| expand(tools::WPE_ITEMS));
 static WPE_ASSETS: LazyLock<String> = LazyLock::new(|| expand("~/.local/share/Steam/steamapps/common/wallpaper_engine/assets"));
 static THUMBS: LazyLock<String> = LazyLock::new(|| expand("~/.local/state/noctalia/wallhaven/thumbs"));
 static STEAM_HOME: LazyLock<String> = LazyLock::new(|| expand("~/.local/share/wall-sites-steam"));
 static STEAM_USER: LazyLock<String> = LazyLock::new(|| expand("~/.config/wall-sites/steam-user"));
-static WPE_LAST: LazyLock<String> = LazyLock::new(|| expand("~/.local/state/noctalia/wpe-last"));
+static WPE_LAST: LazyLock<String> = LazyLock::new(|| expand(tools::WPE_LAST));
+static WPE_SNAPS: LazyLock<String> = LazyLock::new(|| expand("~/.cache/walls/wpe"));
 static WPE_HOLD: LazyLock<String> = LazyLock::new(|| format!("/run/user/{}/wpe-hold", uid()));
 const WPE_PATTERN: &str = "^(.*/)?[.]?linux-wallpaperengine --screen-root";
 const FILL_MODES: [&str; 6] = ["center", "crop", "fit", "stretch", "repeat", "span"];
@@ -268,11 +269,17 @@ fn fill(mode: &str) -> Result<(), String> {
     Ok(())
 }
 
+// The engine saves one frame of what it renders; that frame becomes Noctalia's wallpaper underneath,
+// so colors, Discord and the other templates follow the Workshop wallpaper instead of the last still.
 fn wpe_launch(id: &str) {
+    let _ = fs::create_dir_all(&*WPE_SNAPS);
+    let stamp = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+    let snap = format!("{}/{id}-{stamp}.jpg", *WPE_SNAPS);
     let mut command = Command::new("linux-wallpaperengine");
     command
         .args(["--screen-root", "DP-1", "--bg", &format!("{}/{id}", *WPE_ITEMS), "--assets-dir", &WPE_ASSETS])
         .args(["--scaling", wpe_scaling(&noctalia_get("wallpaper.fill_mode")), "--silent"])
+        .args(["--screenshot", &snap, "--screenshot-delay", "5"])
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
@@ -282,7 +289,27 @@ fn wpe_launch(id: &str) {
             Ok(())
         });
     }
-    let _ = command.spawn();
+    if command.spawn().is_ok() {
+        wpe_theme(&snap);
+    }
+}
+
+fn wpe_theme(snap: &str) {
+    let mut last = 0;
+    for _ in 0..80 {
+        thread::sleep(Duration::from_millis(250));
+        let size = fs::metadata(snap).map_or(0, |m| m.len());
+        if size > 0 && size == last {
+            run_quiet("noctalia", &["msg", "wallpaper-set", snap]);
+            for old in fs::read_dir(&*WPE_SNAPS).into_iter().flatten().flatten() {
+                if old.path() != Path::new(snap) {
+                    let _ = fs::remove_file(old.path());
+                }
+            }
+            return;
+        }
+        last = size;
+    }
 }
 
 fn wpe_stop() {
@@ -327,12 +354,16 @@ fn live_apply(path: &str) {
 }
 
 fn wpe_apply(id: &str) {
+    if !tools::workshop_id_ok(id) {
+        eprintln!("wall-sites: workshop id must be digits, got {id:?}");
+        std::process::exit(2);
+    }
     forget_static();
     wpe_hold(30);
     run_quiet("noctalia", &["msg", "plugin", "noctalia/mpvpaper:service", "all", "clear-all"]);
     let _ = Command::new("pkill").args(["-f", WPE_PATTERN]).stderr(Stdio::null()).status();
-    wpe_launch(id);
     let _ = fs::write(&*WPE_LAST, id);
+    wpe_launch(id);
     wpe_hold(8);
 }
 

@@ -6,9 +6,13 @@ use std::{
     thread,
 };
 use tiny_http::{Header, Request, Response, Server};
-use tools::{current_wallpaper, expand};
+use tools::{current_wallpaper, expand, wpe_video};
 
 fn live_wallpaper() -> Option<String> {
+    mpv_wallpaper().or_else(wpe_video)
+}
+
+fn mpv_wallpaper() -> Option<String> {
     let text = fs::read_to_string(expand("~/.local/state/noctalia/mpvpaper/assignments.json")).ok()?;
     let data: serde_json::Value = serde_json::from_str(&text).ok()?;
     data.get("assignments")?

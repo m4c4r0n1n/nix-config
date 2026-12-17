@@ -175,7 +175,7 @@
 
   systemd.services.greetd.serviceConfig.Type = lib.mkForce "simple";
 
-  fileSystems = lib.genAttrs [ "/home/chrome/.cache" "/home/chrome/.config" "/home/chrome/.local/state" "/home/chrome/.local/share/fonts" "/home/chrome/.local/share/icons" "/home/chrome/.local/share/applications" "/home/chrome/.local/share/qalculate" "/home/chrome/Applications" "/home/chrome/Calibre Library" "/home/chrome/Codebases" "/home/chrome/Desktop" "/home/chrome/Documents" "/home/chrome/Downloads" "/home/chrome/Music" "/home/chrome/Pictures" "/home/chrome/Projects" "/home/chrome/Videos" "/home/chrome/nix-brain" "/home/chrome/second-brain" ] (p: {
+  fileSystems = lib.genAttrs [ "/home/chrome/.cache" "/home/chrome/.config" "/home/chrome/.local/state" "/home/chrome/.local/share/fonts" "/home/chrome/.local/share/icons" "/home/chrome/.local/share/applications" "/home/chrome/.local/share/qalculate" "/home/chrome/.local/share/nvim" "/home/chrome/.local/share/wall-sites-steam" "/home/chrome/.local/share/Steam/steamapps/common/wallpaper_engine" "/home/chrome/.npm" "/home/chrome/.cargo" "/home/chrome/Applications" "/home/chrome/Calibre Library" "/home/chrome/Codebases" "/home/chrome/Desktop" "/home/chrome/Documents" "/home/chrome/Downloads" "/home/chrome/Music" "/home/chrome/Pictures" "/home/chrome/Projects" "/home/chrome/Videos" "/home/chrome/nix-brain" "/home/chrome/second-brain" ] (p: {
     device = "/ssd" + lib.removePrefix "/home" p;
     fsType = "none";
     options = [ "bind" ];
@@ -213,7 +213,20 @@
     alsa.enable = true;
     alsa.support32Bit = true;
     pulse.enable = true;
+    extraLv2Packages = [ pkgs.lsp-plugins ];
   };
+  systemd.user.services.filter-chain.wantedBy = [ "default.target" ];
+  # A switch must never restart the audio stack: open apps lose their sound until reopened.
+  # Changes to these apply at the next login instead.
+  systemd.user.services.pipewire.restartIfChanged = false;
+  systemd.user.services.pipewire-pulse.restartIfChanged = false;
+  systemd.user.services.wireplumber.restartIfChanged = false;
+  systemd.user.services.filter-chain.restartIfChanged = false;
+
+  # Stock Tela folders are drawn with currentColor, so Luciole paints them with the Noctalia palette.
+  programs.dconf.profiles.user.databases = [
+    { settings."org/gnome/desktop/interface".icon-theme = "Tela-circle-dark"; }
+  ];
 
   environment.systemPackages = with pkgs; [
     (callPackage ./mousiki.nix { })
@@ -221,6 +234,7 @@
     (callPackage ./tools.nix { })
     qimgv
     gitleaks
+    tela-circle-icon-theme
     linux-wallpaperengine
     (callPackage ./vesktop.nix { })
     (callPackage ./obsidian.nix { })
@@ -313,17 +327,6 @@
 
   programs.steam.enable = true;
   services.lact.enable = true;
-  programs.thunar.enable = true;
-  systemd.user.services.thunar.wantedBy = [ "graphical-session.target" ];
-  # Custom folder icons for Anime, Manga and Projects.
-  nixpkgs.overlays = [
-    (final: prev: {
-      thunar-unwrapped = prev.thunar-unwrapped.overrideAttrs (old: {
-        patches = (old.patches or [ ]) ++ [ ./thunar-folder-icons.patch ./thunar-places.patch ];
-      });
-    })
-  ];
-  services.tumbler.enable = true;
   services.gvfs.enable = true;
 
     qt = {

@@ -18,6 +18,8 @@
 
   inputs.noctalia.url = "github:noctalia-dev/noctalia/cachix";
 
+  inputs.luciole.url = "github:noctalia-dev/luciole/cachix";
+
   inputs.zen-browser.url = "github:0xc000022070/zen-browser-flake";
 
   inputs.dev-filter = {
@@ -25,7 +27,7 @@
     flake = false;
   };
 
-  outputs = { self, nixpkgs, nixpkgs-unstable, umbriel, zen-browser, noctalia, evangelion, noctalia-greeter, dev-filter, ... }: {
+  outputs = { self, nixpkgs, nixpkgs-unstable, umbriel, zen-browser, noctalia, evangelion, noctalia-greeter, dev-filter, luciole, ... }: {
     nixosConfigurations.nixos = nixpkgs.lib.nixosSystem {
       system = "x86_64-linux";
       modules = [
@@ -35,8 +37,11 @@
         noctalia-greeter.nixosModules.default
 	umbriel.nixosModules.default
 	noctalia.nixosModules.default
+	luciole.nixosModules.default
 	({ ... }: {
 	 programs.umbriel.enable = true;
+	 programs.luciole.enable = true;
+	 xdg.portal.extraPortals = [ luciole.packages."x86_64-linux".default ];
          programs.noctalia.enable = true;
   programs.noctalia.package = import ./noctalia-bars.nix noctalia.packages."x86_64-linux".default;
   services.displayManager.noctalia-greeter.package = noctalia-greeter.packages."x86_64-linux".default.overrideAttrs (o: { patches = (o.patches or [ ]) ++ [ ./noctalia-greeter-10bit.patch ]; });

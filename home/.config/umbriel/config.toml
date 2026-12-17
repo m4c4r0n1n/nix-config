@@ -194,7 +194,7 @@ numlock_toggle = true
 "Mod+Escape" = "session-quit"
 "Mod+Shift+Escape" = { action = "shortcuts-inhibit-toggle", allow_when_inhibited = true, repeat = false }
 "Mod+B" = { action = "spawn zen-twilight", repeat = false }
-"Mod+E" = { action = "spawn thunar", repeat = false }
+"Mod+E" = { action = "spawn luciole", repeat = false }
 "Mod+D" = { action = "spawn bash /home/chrome/Projects/project-chat/scripts/vfd-next.sh", repeat = false }
 "Ctrl+Shift+D" = { action = "spawn bash /home/chrome/Projects/project-chat/scripts/vfd-next.sh saver", repeat = false }
 "Mod+Shift+M" = { action = "spawn /home/chrome/.local/bin/music", repeat = false }
@@ -279,23 +279,23 @@ numlock_toggle = true
 "Mod+8" = "workspace-switch 8 --create"
 "Mod+9" = "workspace-switch 9 --create"
 "Mod+Shift+1" = "window-move-to-workspace-silent 1"
-"Mod+Alt+1" = "window-move-to-workspace 1"
+"Mod+Alt+1" = "window-move-to-workspace-silent 1"
 "Mod+Shift+2" = "window-move-to-workspace-silent 2"
-"Mod+Alt+2" = "window-move-to-workspace 2"
+"Mod+Alt+2" = "window-move-to-workspace-silent 2"
 "Mod+Shift+3" = "window-move-to-workspace-silent 3"
-"Mod+Alt+3" = "window-move-to-workspace 3"
+"Mod+Alt+3" = "window-move-to-workspace-silent 3"
 "Mod+Shift+4" = "window-move-to-workspace-silent 4"
-"Mod+Alt+4" = "window-move-to-workspace 4"
+"Mod+Alt+4" = "window-move-to-workspace-silent 4"
 "Mod+Shift+5" = "window-move-to-workspace-silent 5"
-"Mod+Alt+5" = "window-move-to-workspace 5"
+"Mod+Alt+5" = "window-move-to-workspace-silent 5"
 "Mod+Shift+6" = "window-move-to-workspace-silent 6"
-"Mod+Alt+6" = "window-move-to-workspace 6"
+"Mod+Alt+6" = "window-move-to-workspace-silent 6"
 "Mod+Shift+7" = "window-move-to-workspace-silent 7 --create"
-"Mod+Alt+7" = "window-move-to-workspace 7 --create"
+"Mod+Alt+7" = "window-move-to-workspace-silent 7 --create"
 "Mod+Shift+8" = "window-move-to-workspace-silent 8 --create"
-"Mod+Alt+8" = "window-move-to-workspace 8 --create"
+"Mod+Alt+8" = "window-move-to-workspace-silent 8 --create"
 "Mod+Shift+9" = "window-move-to-workspace-silent 9 --create"
-"Mod+Alt+9" = "window-move-to-workspace 9 --create"
+"Mod+Alt+9" = "window-move-to-workspace-silent 9 --create"
 
 # Scratchpad
 "Mod+Shift+Space" = { action = "window-move-to-scratchpad", repeat = false }

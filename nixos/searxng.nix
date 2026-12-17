@@ -78,18 +78,6 @@ let
     "etsy.com"
   ];
   # Google drops site: terms past about 32 words, so each list stays at 10 sites.
-  practiceSites = [
-    "tryhackme.com"
-    "hackthebox.com"
-    "hackthissite.org"
-    "picoctf.org"
-    "overthewire.org"
-    "root-me.org"
-    "pwn.college"
-    "cryptohack.org"
-    "ctftime.org"
-    "vulnhub.com"
-  ];
   docsSites = [
     "book.hacktricks.wiki"
     "gtfobins.org"
@@ -292,13 +280,6 @@ in
           "^(www\\.)?exploit-db\\.com$"
           "^0xdf\\.gitlab\\.io$"
           "^nvd\\.nist\\.gov$"
-          "^(.*\\.)?tryhackme\\.com$"
-          "^(.*\\.)?hackthebox\\.com$"
-          "^(.*\\.)?hackthissite\\.org$"
-          "^(.*\\.)?picoctf\\.org$"
-          "^overthewire\\.org$"
-          "^(www\\.)?root-me\\.org$"
-          "^ctftime\\.org$"
           "^man7\\.org$"
           "^docs\\.rs$"
           "^doc\\.rust-lang\\.org$"
@@ -384,17 +365,11 @@ in
           timeout = 5.0;
           disabled = true;
         })
-        (sitesearch "hacking practice" "hp" "google_cse" true practiceSites)
-        (sitesearch "hacking practice yandex" "hpy" "yandex" false practiceSites)
         (sitesearch "security web" "sec" "duckduckgo" true docsSites)
         (sitesearch "security web google" "secg" "google_cse" true docsSites)
         (sitesearch "security web yandex" "secy" "yandex" false docsSites)
         (sitesearch "exploits and writeups" "xw" "google_cse" true exploitSites)
         (sitesearch "exploits and writeups yandex" "xwy" "yandex" false exploitSites)
-        (sitesearch "tryhackme" "thm" "google_cse" true [ "tryhackme.com" ])
-        (sitesearch "hackthebox" "htb" "google_cse" true [ "hackthebox.com" ])
-        (sitesearch "hackthissite" "hts" "google_cse" true [ "hackthissite.org" ])
-        (sitesearch "ctf" "ctf" "google_cse" true [ "ctftime.org" "picoctf.org" "ctf101.org" "trailofbits.github.io/ctf" ])
         (sitesearchIn [ "it" ] "it docs" "itd" "google_cse" true itDocs)
         (sitesearchIn [ "it" ] "it docs yandex" "ity" "yandex" false itDocs)
         (sitesearchIn [ "it" ] "it answers yandex" "itq" "yandex" false itAnswers)

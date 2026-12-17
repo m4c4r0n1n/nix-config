@@ -4,7 +4,7 @@ pure_black_dark = true
 
 [theme.templates]
 enable_builtin_templates = true
-builtin_ids = ["umbriel", "gtk3", "gtk4", "kcolorscheme", "qt", "ghostty"]
+builtin_ids = ["umbriel", "gtk3", "gtk4", "kcolorscheme", "qt", "ghostty", "luciole"]
 
 [theme.templates.user.discord_wall]
 input_path = "$XDG_CONFIG_HOME/noctalia/templates/discord-wall.css"

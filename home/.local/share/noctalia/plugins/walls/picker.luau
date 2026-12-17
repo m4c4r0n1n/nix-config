@@ -30,6 +30,8 @@ local group = "all"
 local pos = 1
 local wanted = nil
 local fill = "crop"
+local query = ""
+local opens = 0
 
 local render
 
@@ -72,12 +74,27 @@ local function lighten(hex, amount)
   return rgbToHex(r + (255 - r) * amount, g + (255 - g) * amount, b + (255 - b) * amount)
 end
 
+-- walls sends colors as "hex:share,..." so only the wallpapers on screen get parsed.
+local parsedColors = setmetatable({}, { __mode = "k" })
+
+local function colorsOf(entry)
+  local list = parsedColors[entry]
+  if list == nil then
+    list = {}
+    for hex, share in string.gmatch(entry.colors or "", "(%x+):([%d.]+)") do
+      table.insert(list, { hex = hex, share = tonumber(share) or 0 })
+    end
+    parsedColors[entry] = list
+  end
+  return list
+end
+
 local function accentOf(entry)
   if entry == nil then
     return "#c8c8c8"
   end
   local best, score = nil, 0.12
-  for _, c in entry.colors do
+  for _, c in colorsOf(entry) do
     local s, v = satVal(c.hex)
     if s * v > score then
       best, score = c.hex, s * v
@@ -96,7 +113,7 @@ end
 local function darkest(entry)
   local hex, low = "0a0a0c", 2
   if entry ~= nil then
-    for _, c in entry.colors do
+    for _, c in colorsOf(entry) do
       local _, v = satVal(c.hex)
       if v < low then
         hex, low = c.hex, v
@@ -113,14 +130,35 @@ local function scopes()
   return { "all", "static", "live" }
 end
 
+local shown = { entries = nil, key = "", list = {} }
+
+-- Every word typed must appear in the name, so "cowboy bebop" finds "Cowboy Bebop - Spike".
 local function filtered()
+  local key = `{scope}|{group}|{query}`
+  if shown.entries == entries and shown.key == key then
+    return shown.list
+  end
+  local words = {}
+  for word in string.gmatch(string.lower(query), "%S+") do
+    table.insert(words, word)
+  end
   local list = {}
   for _, e in entries do
-    local inScope = scope == "all" or e.kind == scope
-    if inScope and (group == "all" or e.group == group) then
+    local keep = (scope == "all" or e.kind == scope) and (group == "all" or e.group == group)
+    if keep and #words > 0 then
+      local name = string.lower(e.name or "")
+      for _, word in words do
+        if not string.find(name, word, 1, true) then
+          keep = false
+          break
+        end
+      end
+    end
+    if keep then
       table.insert(list, e)
     end
   end
+  shown = { entries = entries, key = key, list = list }
   return list
 end
 
@@ -358,7 +396,7 @@ local function center(list, current)
     return ui.column({ flexGrow = 1, align = "center", justify = "center" }, { label(errorText, { color = "#e5484d" }) })
   end
   if current == nil then
-    return ui.column({ flexGrow = 1, align = "center", justify = "center" }, { label("No wallpapers here.") })
+    return ui.column({ flexGrow = 1, align = "center", justify = "center" }, { label(if query ~= "" then `Nothing matches "{query}".` else "No wallpapers here.") })
   end
   local items = {}
   for offset = -4, 4 do
@@ -447,7 +485,7 @@ end
 
 local function colorsColumn(current)
   local rows = { label("COLORS", { color = FAINT, fontSize = 12 }) }
-  for _, c in if current then current.colors else {} do
+  for _, c in if current then colorsOf(current) else {} do
     table.insert(rows, ui.row({ gap = 12, align = "center", height = 26 }, {
       ui.box({ width = 14, height = 14, radius = 3, fill = "#" .. c.hex, border = "#ffffff33", borderWidth = 1 }),
       label("#" .. c.hex, { color = TEXT }),
@@ -460,7 +498,8 @@ local function colorsColumn(current)
   if current then
     local accent = accentOf(current)
     local bg = darkest(current)
-    local second = if #current.colors >= 2 then "#" .. current.colors[2].hex else accent
+    local swatches = colorsOf(current)
+    local second = if #swatches >= 2 then "#" .. swatches[2].hex else accent
     local path = if current.kind == "static" then current.key else current.thumb
     table.insert(rows, ui.column({ gap = 0, width = 320, height = 206, clip = true, border = "#ffffff22", borderWidth = 1 }, {
       ui.row({ gap = 5, align = "center", height = 16, paddingH = 6, fill = bg .. "e6" }, {
@@ -537,12 +576,26 @@ render = function()
     counts = `┤ {totalIn("all")} walls · {totalIn("static")} still · {totalIn("live")} live ├`
   end
   local hints = if mode == "workshop"
-    then "┤ ←→ wallpaper · ↑↓ palette · f fill · ⏎ apply · esc ├"
-    else "┤ ←→ wallpaper · ↑↓ palette · tab still/live · f fill · ⏎ apply · esc ├"
+    then "┤ ←→ wallpaper · ↑↓ palette · type to search · ctrl+f fill · ⏎ apply · esc ├"
+    else "┤ ←→ wallpaper · ↑↓ palette · tab still/live · type to search · ctrl+f fill · ⏎ apply · esc ├"
   local side = ui.box({ width = 1, height = BODY_H, fill = LINE })
   local divider = ui.box({ width = 1, height = BODY_H - 28, fill = DIVIDER })
+  local top = scopeLabels(accent)
+  table.insert(top, label("┤ SEARCH", { color = FAINT }))
+  table.insert(top, ui.input({
+    key = `search{opens}`,
+    value = query,
+    placeholder = "type to search",
+    focus = true,
+    frameVisible = false,
+    fontSize = 13,
+    width = 360,
+    height = 22,
+    onChange = "onSearchChange",
+  }))
+  table.insert(top, label("├", { color = FAINT }))
   panel.render(ui.column({ flexGrow = 1, gap = 0, fill = GLASS, paddingH = 10, paddingV = 6, onScroll = wheel }, {
-    border(scopeLabels(accent), { label(counts) }),
+    border(top, { label(counts) }),
     ui.row({ gap = 0, align = "center", height = BODY_H }, {
       side,
       paletteColumn(accent),
@@ -589,7 +642,7 @@ local function step(chord)
     group = groups[at]
     pos = 1
     render()
-  elseif chord == "f" and list[pos] ~= nil then
+  elseif chord == "ctrl+f" and list[pos] ~= nil then
     local opts = fillsFor(list[pos].kind)
     fill = opts[(table.find(opts, fillFor(list[pos].kind)) or 0) % #opts + 1]
     render()
@@ -647,6 +700,15 @@ function onClose()
   stopRepeat()
 end
 
+function onSearchChange(value)
+  if value == query then
+    return
+  end
+  query = value
+  pos = 1
+  render()
+end
+
 function onOpen(context)
   local want = if context == "workshop" then "workshop" else "local"
   if want ~= mode then
@@ -659,12 +721,15 @@ function onOpen(context)
   group = "all"
   pos = 1
   wanted = nil
+  query = ""
+  opens += 1
   local saved = noctalia.getSetting("wallpaper.fill_mode")
   fill = if type(saved) == "string" then saved else "crop"
   for _, output in noctalia.outputs() do
     local path = noctalia.wallpaperPath(output.name)
     if wanted == nil and type(path) == "string" and path ~= "" then
-      wanted = path
+      -- A Workshop wallpaper shows its rendered frame, named after the item id.
+      wanted = string.match(path, "/walls/wpe/(%d+)%-%d+%.jpg$") or path
     end
   end
   seekWanted()

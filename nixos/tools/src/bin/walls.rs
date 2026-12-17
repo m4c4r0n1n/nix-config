@@ -11,7 +11,7 @@ use tools::{expand, wait_timeout};
 
 const STATIC_DIR: &str = "~/Pictures/Wallpapers";
 const LIVE_DIR: &str = "~/Pictures/Live Wallpapers";
-const WPE_DIR: &str = "~/.local/share/Steam/steamapps/workshop/content/431960";
+const WPE_DIR: &str = tools::WPE_ITEMS;
 const CACHE: &str = "~/.cache/walls";
 const THUMB_WIDTH: u32 = 384;
 const IMAGE_EXT: [&str; 6] = ["jpg", "jpeg", "png", "webp", "gif", "bmp"];
@@ -57,28 +57,68 @@ fn text_of(value: &Value) -> String {
     }
 }
 
-fn workshop() -> Vec<Entry> {
-    let root = expand(WPE_DIR);
+struct Project {
+    stamp: u64,
+    preview_stamp: u64,
+    kind: String,
+    title: String,
+    preview: String,
+}
+
+// Steam keeps the items on the hard drive, so each project.json is read again only when its folder changes.
+fn projects(root: &str, cache_file: &str) -> Vec<(String, Project)> {
+    let mut known: HashMap<String, Project> = fs::read_to_string(cache_file)
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|line| {
+            let f: Vec<&str> = line.split('\t').collect();
+            let [id, stamp, preview_stamp, kind, title, preview] = f[..] else { return None };
+            let project = Project { stamp: stamp.parse().ok()?, preview_stamp: preview_stamp.parse().ok()?, kind: kind.into(), title: title.into(), preview: preview.into() };
+            Some((id.to_string(), project))
+        })
+        .collect();
     let mut out = Vec::new();
-    for dir in fs::read_dir(&root).into_iter().flatten().flatten() {
+    let mut changed = false;
+    for dir in fs::read_dir(root).into_iter().flatten().flatten() {
         let id = dir.file_name().to_string_lossy().into_owned();
-        let Ok(raw) = fs::read(format!("{root}/{id}/project.json")) else { continue };
-        let Ok(project) = serde_json::from_str::<Value>(&String::from_utf8_lossy(&raw)) else { continue };
-        let kind = project.get("type").map(text_of).unwrap_or_default().to_lowercase();
-        if kind != "scene" && kind != "video" {
+        let stamp = dir.metadata().ok().and_then(|m| m.modified().ok()).and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs());
+        if let Some(project) = known.remove(&id).filter(|p| p.stamp == stamp) {
+            out.push((id, project));
             continue;
         }
-        let title = project.get("title").map(text_of).filter(|t| !t.trim().is_empty()).unwrap_or_else(|| id.clone());
-        let preview = project.get("preview").and_then(Value::as_str).unwrap_or("");
-        let source = format!("{root}/{id}/{preview}");
-        out.push(Entry {
-            kind: "wpe",
-            name: title.split_whitespace().collect::<Vec<_>>().join(" "),
-            stamp: stamp(&source),
-            key: id,
-            source,
-        });
+        changed = true;
+        let Ok(raw) = fs::read(format!("{root}/{id}/project.json")) else { continue };
+        let Ok(data) = serde_json::from_str::<Value>(&String::from_utf8_lossy(&raw)) else { continue };
+        let clean = |s: String| s.split_whitespace().collect::<Vec<_>>().join(" ");
+        let title = clean(data.get("title").map(text_of).unwrap_or_default());
+        let preview = clean(data.get("preview").and_then(Value::as_str).unwrap_or("").to_string());
+        let project = Project {
+            stamp,
+            preview_stamp: self::stamp(&format!("{root}/{id}/{preview}")),
+            kind: data.get("type").map(text_of).unwrap_or_default().to_lowercase(),
+            title: if title.is_empty() { id.clone() } else { title },
+            preview,
+        };
+        out.push((id, project));
     }
+    if changed || !known.is_empty() {
+        let lines: Vec<String> =
+            out.iter().map(|(id, p)| [id.as_str(), &p.stamp.to_string(), &p.preview_stamp.to_string(), &p.kind, &p.title, &p.preview].join("\t")).collect();
+        let tmp = format!("{cache_file}.tmp");
+        if fs::write(&tmp, lines.join("\n") + "\n").is_ok() {
+            let _ = fs::rename(&tmp, cache_file);
+        }
+    }
+    out
+}
+
+fn workshop() -> Vec<Entry> {
+    let root = expand(WPE_DIR);
+    let mut out: Vec<Entry> = projects(&root, &format!("{}/wpe.tsv", expand(CACHE)))
+        .into_iter()
+        .filter(|(_, p)| p.kind == "scene" || p.kind == "video")
+        .map(|(id, p)| Entry { kind: "wpe", name: p.title, stamp: p.preview_stamp, source: format!("{root}/{id}/{}", p.preview), key: id })
+        .collect();
     out.sort_by_key(|e| e.name.to_lowercase());
     out
 }
@@ -349,8 +389,9 @@ fn index(kinds: &[&str]) {
             None => ("", "dark", "", ""),
         };
         let colors = decode_colors(colors);
-        let shares: Vec<Value> = colors.iter().map(|(c, s)| json!({ "hex": hex(*c), "share": (*s as f64 * 10.0).round() / 10.0 })).collect();
-        list.push(json!({ "kind": e.kind, "key": e.key, "thumb": thumb, "name": e.name, "group": group, "colors": shares, "meta": meta }));
+        // One string per entry keeps the JSON small, so the picker decodes it inside Noctalia's CPU budget.
+        let shares: Vec<String> = colors.iter().map(|(c, s)| format!("{}:{}", hex(*c), (*s * 10.0).round() / 10.0)).collect();
+        list.push(json!({ "kind": e.kind, "key": e.key, "thumb": thumb, "name": e.name, "group": group, "colors": shares.join(","), "meta": meta }));
         members.push((e.kind, group, colors));
     }
     let mut scopes: Vec<&str> = kinds.to_vec();
