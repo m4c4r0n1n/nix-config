@@ -1,12 +1,13 @@
 use regex::Regex;
 use serde_json::{json, Value};
+use std::io::BufRead;
 use std::os::fd::AsRawFd;
 use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::LazyLock;
-use std::time::{Duration, SystemTime};
+use std::sync::{mpsc, LazyLock};
+use std::time::{Duration, Instant, SystemTime};
 use std::{env, fs, thread};
 use tools::{capture, expand, run_quiet, uid, wait_timeout, which};
 
@@ -289,9 +290,106 @@ fn wpe_launch(id: &str) {
             Ok(())
         });
     }
-    if command.spawn().is_ok() {
+    if let Ok(mut child) = command.spawn() {
+        thread::spawn(move || child.wait());
         wpe_theme(&snap);
     }
+}
+
+// An engine that lost its screen ignores SIGTERM.
+fn wpe_kill() {
+    for signal in ["-TERM", "-KILL"] {
+        let _ = Command::new("pkill").args([signal, "-f", WPE_PATTERN]).stderr(Stdio::null()).status();
+        for _ in 0..20 {
+            let running = Command::new("pgrep").args(["-f", WPE_PATTERN]).stdout(Stdio::null()).stderr(Stdio::null()).status();
+            if !running.is_ok_and(|s| s.success()) {
+                return;
+            }
+            thread::sleep(Duration::from_millis(100));
+        }
+    }
+}
+
+fn wpe_held() -> bool {
+    let held = fs::metadata(&*WPE_HOLD).and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok());
+    held.is_some_and(|age| age < Duration::from_secs(30))
+}
+
+#[derive(Default)]
+struct Screen {
+    on: bool,
+    drawn: bool,
+}
+
+impl Screen {
+    fn update(&mut self, line: &str) {
+        let Ok(event) = serde_json::from_str::<Value>(line) else { return };
+        let Some(data) = event["data"].as_array() else { return };
+        match event["event"].as_str() {
+            Some("outputs") => self.on = data.iter().any(|o| o["name"] == "DP-1" && o["enabled"] == true),
+            Some("layers") => {
+                self.drawn = data
+                    .iter()
+                    .any(|l| l["namespace"] == "linux-wallpaperengine" && l["output"] == "DP-1" && l["mapped"] == true)
+            }
+            _ => {}
+        }
+    }
+}
+
+fn wpe_wait(tries: u32) -> Duration {
+    Duration::from_secs(10 << tries.min(5))
+}
+
+// The engine never makes a new layer after its monitor disconnects, so start it again when the layer is missing.
+fn wpe_watch() {
+    let Ok(mut events) = Command::new("umbriel")
+        .args(["subscribe", "outputs,layers"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+    else {
+        return;
+    };
+    let Some(out) = events.stdout.take() else { return };
+    let (tx, rx) = mpsc::channel();
+    thread::spawn(move || {
+        for line in std::io::BufReader::new(out).lines().map_while(Result::ok) {
+            if tx.send(line).is_err() {
+                return;
+            }
+        }
+    });
+    let mut screen = Screen::default();
+    let mut since = Instant::now();
+    let mut tries = 0;
+    loop {
+        let before = (screen.on, screen.drawn);
+        match rx.recv_timeout(Duration::from_secs(5)) {
+            Ok(line) => screen.update(&line),
+            Err(mpsc::RecvTimeoutError::Timeout) => {}
+            Err(mpsc::RecvTimeoutError::Disconnected) => break,
+        }
+        if before != (screen.on, screen.drawn) {
+            since = Instant::now();
+        }
+        if !screen.on || (screen.drawn && since.elapsed() > Duration::from_secs(60)) {
+            tries = 0;
+        }
+        if !screen.on || screen.drawn || since.elapsed() < wpe_wait(tries) || wpe_held() {
+            continue;
+        }
+        let id = fs::read_to_string(&*WPE_LAST).unwrap_or_default();
+        if !tools::workshop_id_ok(id.trim()) {
+            continue;
+        }
+        wpe_kill();
+        wpe_launch(id.trim());
+        tries += 1;
+        since = Instant::now();
+    }
+    let _ = events.wait();
 }
 
 fn wpe_theme(snap: &str) {
@@ -313,11 +411,10 @@ fn wpe_theme(snap: &str) {
 }
 
 fn wpe_stop() {
-    let held = fs::metadata(&*WPE_HOLD).and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok());
-    if held.is_some_and(|age| age < Duration::from_secs(30)) {
+    if wpe_held() {
         return;
     }
-    let _ = Command::new("pkill").args(["-f", WPE_PATTERN]).stderr(Stdio::null()).status();
+    wpe_kill();
     let _ = fs::remove_file(&*WPE_LAST);
 }
 
@@ -331,7 +428,7 @@ fn wpe_restore() {
     thread::sleep(Duration::from_secs(20));
     if env::var_os("WPE_DRY").is_some_and(|v| !v.is_empty()) {
         println!("would launch {id}");
-        return;
+        std::process::exit(0);
     }
     wpe_launch(id);
 }
@@ -361,7 +458,7 @@ fn wpe_apply(id: &str) {
     forget_static();
     wpe_hold(30);
     run_quiet("noctalia", &["msg", "plugin", "noctalia/mpvpaper:service", "all", "clear-all"]);
-    let _ = Command::new("pkill").args(["-f", WPE_PATTERN]).stderr(Stdio::null()).status();
+    wpe_kill();
     let _ = fs::write(&*WPE_LAST, id);
     wpe_launch(id);
     wpe_hold(8);
@@ -533,7 +630,10 @@ fn main() {
         "video-fetch" => video_fetch(arg(2), arg(3), arg(4), arg(5)),
         "wpe-apply" => wpe_apply(arg(2)),
         "wpe-stop" => wpe_stop(),
-        "wpe-restore" => wpe_restore(),
+        "wpe-restore" => {
+            wpe_restore();
+            wpe_watch();
+        }
         "live-apply" => live_apply(arg(2)),
         "fill" => {
             if let Err(e) = fill(arg(2)) {
@@ -587,6 +687,31 @@ mod tests {
         for bad in ["", "bogus", "Crop", "crop\" panscan=9", "stretch\nfit", "../crop"] {
             assert!(fill(bad).is_err(), "{bad:?} was accepted");
         }
+    }
+
+    #[test]
+    fn screen_follows_the_monitor_and_the_engine() {
+        let mut screen = Screen::default();
+        let layer = r#"{"event":"layers","data":[{"namespace":"linux-wallpaperengine","output":"DP-1","mapped":true}]}"#;
+        screen.update(r#"{"event":"outputs","data":[{"name":"DP-1","enabled":true}]}"#);
+        screen.update(layer);
+        assert!(screen.on && screen.drawn);
+        screen.update(r#"{"event":"layers","data":[{"namespace":"noctalia-wallpaper","output":"DP-1","mapped":true}]}"#);
+        screen.update(r#"{"event":"outputs","data":[]}"#);
+        assert!(!screen.on && !screen.drawn);
+        screen.update(r#"{"event":"outputs","data":[{"name":"DP-1","enabled":true}]}"#);
+        assert!(screen.on && !screen.drawn);
+        for bad in ["", "not json", "[]", r#"{"event":"outputs"}"#, r#"{"event":"layers","data":7}"#] {
+            screen.update(bad);
+            assert!(screen.on && !screen.drawn, "{bad:?} changed the state");
+        }
+    }
+
+    #[test]
+    fn relaunch_waits_grow_and_stop_growing() {
+        assert_eq!(wpe_wait(0).as_secs(), 10);
+        assert_eq!(wpe_wait(1).as_secs(), 20);
+        assert_eq!(wpe_wait(99).as_secs(), 320);
     }
 
     #[test]

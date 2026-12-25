@@ -16,6 +16,13 @@ stdenv.mkDerivation rec {
   # Gradients use the wallpaper palette, and YouTube streams keep their thumbnail.
   patches = [ ./mousiki-palette.patch ./mousiki-thumbnails.patch ];
 
+  # 50 YouTube results instead of 15, through yt-dlp: the quick script stops at 19.
+  postPatch = ''
+    substituteInPlace src/app_playback.cpp --replace-fail \
+      'online_.search(query, /*count=*/15, path_utf8(fast_search_script_))' \
+      'online_.search(query, /*count=*/50)'
+  '';
+
   # The source misses this include, which newer GCC rejects.
   env.CXXFLAGS = "-include cstdint";
 

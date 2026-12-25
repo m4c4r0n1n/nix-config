@@ -2,10 +2,10 @@
 
 let
   pname = "obsidian";
-  version = "1.15.1";
+  version = "1.16.2";
   src = fetchurl {
     url = "https://github.com/obsidianmd/obsidian-releases/releases/download/v${version}/Obsidian-${version}.AppImage";
-    hash = "sha256-UV/0m7Jj0IhBBprcRgAtrpRWLlBB+3dis6Hct74QpRo=";
+    hash = "sha256-+GSrwMgkl7FIe6dk8bUzK+sWc803zrdslI9NcfxzuLU=";
   };
   contents = appimageTools.extractType2 { inherit pname version src; };
 in

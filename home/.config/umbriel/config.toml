@@ -203,7 +203,7 @@ numlock_toggle = true
 "Mod+Alt+R" = { action = "spawn /home/chrome/.local/bin/shot-record stop", repeat = false }
 "Mod+V" = { action = "spawn noctalia msg panel-toggle clipboard", repeat = false }
 "Mod+Shift+V" = { action = "spawn noctalia msg panel-toggle launcher /emo", repeat = false }
-"Mod+A" = { action = "spawn noctalia msg panel-toggle control-center home", repeat = false }
+"Mod+C" = { action = "spawn noctalia msg panel-toggle control-center home", repeat = false }
 "Ctrl+Shift+E" = { action = "spawn ghostty -e file-tui", repeat = false }
 "Mod+Slash" = { action = "cheatsheet-toggle", repeat = false }
 "Mod+Shift+P" = { action = "spawn /home/chrome/.local/bin/power-menu", repeat = false }

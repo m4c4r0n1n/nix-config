@@ -1,0 +1,62 @@
+--- a/src/scripting/ui/ui_tree_reconciler.cpp
++++ b/src/scripting/ui/ui_tree_reconciler.cpp
+@@ -461,6 +461,7 @@
+         return callbackProp(want, "onPointerMove") != nullptr || callbackProp(want, "onPointerLeave") != nullptr;
+       }
+       return callbackProp(want, "onClick") != nullptr
++          || callbackProp(want, "onScroll") != nullptr
+           || callbackProp(want, "onHover") != nullptr
+           || strProp(want, "tooltip") != nullptr;
+     }
+@@ -554,11 +555,11 @@
+       static const std::unordered_set<std::string> kFlex = {
+           "width",       "height",   "flexGrow",  "opacity", "visible", "gap",     "padding",
+           "paddingH",    "paddingV", "align",     "justify", "fill",    "radius",  "border",
+-          "borderWidth", "minWidth", "minHeight", "onClick", "onHover", "tooltip", "clip"
++          "borderWidth", "minWidth", "minHeight", "onClick", "onHover", "onScroll", "tooltip", "clip"
+       };
+       static const std::unordered_set<std::string> kBox = {"width",   "height",  "flexGrow", "opacity",     "visible",
+                                                            "fill",    "radius",  "border",   "borderWidth", "softness",
+-                                                           "onClick", "onHover", "tooltip"};
++                                                           "onClick", "onHover", "onScroll", "tooltip"};
+       static const std::unordered_set<std::string> kLabel = {"width",      "height",   "flexGrow", "opacity",
+                                                              "visible",    "text",     "fontSize", "color",
+                                                              "fontWeight", "maxWidth", "maxLines", "textAlign",
+@@ -715,6 +716,7 @@
+     std::string callbackName;             // last-wired button onClick / control onChange target
+     std::string rightCallbackName;        // last-wired button onRightClick target
+     std::string hoverCallbackName;        // last-wired onHover target (button/box/image/row/column)
++    std::string scrollCallbackName;       // last-wired box/row/column onScroll target
+     std::string submitCallbackName;       // last-wired input onSubmit target
+     std::string dragEndCallbackName;      // last-wired slider onDragEnd target
+     std::string pointerMoveCallbackName;  // last-wired graph onPointerMove target
+@@ -1084,6 +1086,29 @@
+         clearWrapperHover(inputArea);
+       }
+     }
++    if (const std::string* onScroll = callbackProp(desired, "onScroll"); onScroll != nullptr) {
++      if (*onScroll != slot.scrollCallbackName) {
++        slot.scrollCallbackName = *onScroll;
++        if (inputArea != nullptr) {
++          // Same contract as a bar widget onScroll: axis name and whole wheel steps, positive down or right.
++          inputArea->setOnAxisHandler([this, name = slot.scrollCallbackName](const InputArea::PointerData& data) {
++            const float steps = data.scrollSteps();
++            if (data.axis > 1 || !std::isfinite(steps)) {
++              return false;
++            }
++            if (steps != 0.0F && m_sink) {
++              m_sink(ControlCallback{name, data.axis == 0 ? "vertical" : "horizontal", std::format("{}", steps)});
++            }
++            return true;
++          });
++        }
++      }
++    } else if (!slot.scrollCallbackName.empty()) {
++      slot.scrollCallbackName.clear();
++      if (inputArea != nullptr) {
++        inputArea->setOnAxisHandler(nullptr);
++      }
++    }
+     // Tooltip on wrappable containers, unconditional so a dropped tooltip
+     // clears on the retained InputArea. Empty routes to clearTooltip().
+     if (inputArea != nullptr) {

@@ -31,6 +31,20 @@
 
   # Configure network connections interactively with nmcli or nmtui.
   networking.networkmanager.enable = true;
+  services.dnsmasq = {
+    enable = true;
+    resolveLocalQueries = false;
+    settings = {
+      interface = "enp4s0";
+      except-interface = "lo";
+      bind-dynamic = true;
+      no-resolv = true;
+      strict-order = true;
+      server = [ "192.168.50.2" "1.1.1.1" ];
+    };
+  };
+  networking.firewall.interfaces."enp4s0".allowedTCPPorts = [ 53 ];
+  networking.firewall.interfaces."enp4s0".allowedUDPPorts = [ 53 ];
 
   # Set your time zone.
   time.timeZone = "America/New_York";
@@ -316,6 +330,11 @@
 
   programs.starship.enable = true;
   programs.nix-ld.enable = true;
+  programs.ssh.extraConfig = ''
+    Host pos
+      HostName 192.168.50.2
+      User pos
+  '';
   programs.appimage = {
     enable = true;
     binfmt = true;
