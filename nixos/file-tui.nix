@@ -7,11 +7,11 @@ rustPlatform.buildRustPackage {
   src = fetchFromGitHub {
     owner = "m4c4r0n1n";
     repo = "file-tui";
-    rev = "a3ec07f1a9afc65183698ef69f5565376e7319b1";
-    hash = "sha256-GcgKXdVtgTHC//HKufMA+dEVrD/vuPkYnepvYxLLSIU=";
+    rev = "a9b1144839e205cf91afae8b0146a9d88a9cc642";
+    hash = "sha256-RhrSU0nW0vIVeyl5oWSN/KS7L1TPU7IM0fn3wra94/s=";
   };
 
-  cargoHash = "sha256-ZXB1oJx5llZPx/dcll4xTWV0t0Wl95Sfkt+srsu5nZg=";
+  cargoHash = "sha256-/pFY+Cic3GV83Iavmocsr8l5eoBEYcyDinwSAAqZwTo=";
   nativeBuildInputs = [ makeWrapper ];
   doCheck = false;
 

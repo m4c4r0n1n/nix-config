@@ -196,6 +196,7 @@ in
   services.searx = {
     enable = true;
     package = nixpkgs-unstable.legacyPackages."x86_64-linux".searxng.overrideAttrs (o: {
+      patches = (o.patches or [ ]) ++ [ ./searxng-rank.patch ];
       postPatch = (o.postPatch or "") + ''
         substituteInPlace searx/templates/simple/base.html \
           --replace-fail "</head>" "<link rel=\"stylesheet\" href=\"${css}\" type=\"text/css\"></head>"
@@ -207,6 +208,9 @@ in
           --replace-fail ${lib.escapeShellArg "  news:\n  map:"} ${lib.escapeShellArg "  news:\n  shopping:\n  map:"}
         substituteInPlace searx/settings.yml \
           --replace-fail ${lib.escapeShellArg "  it:\n  science:"} ${lib.escapeShellArg "  it:\n  security:\n  science:"}
+        # A plugins setting would replace the whole default list, so this one is switched on in the default file.
+        substituteInPlace searx/settings.yml \
+          --replace-fail ${lib.escapeShellArg "searx.plugins.oa_doi_rewrite.SXNGPlugin:\n    active: false"} ${lib.escapeShellArg "searx.plugins.oa_doi_rewrite.SXNGPlugin:\n    active: true"}
         substituteInPlace searx/engines/duckduckgo.py \
           --replace-fail ${lib.escapeShellArg "    t_range: str = time_range_dict"} ${lib.escapeShellArg "    if params[\"safesearch\"] == 0:\n        data[\"kp\"] = \"-2\"\n        params[\"cookies\"][\"kp\"] = \"-2\"\n\n    t_range: str = time_range_dict"}
         substituteInPlace searx/engines/duckduckgo_web.py \
@@ -246,7 +250,6 @@ in
         query_in_title = true;
         center_alignment = true;
       };
-      plugins."searx.plugins.oa_doi_rewrite.SXNGPlugin".active = true;
       hostnames = {
         low_priority = [
           "^(.*\\.)?quora\\.com$"
@@ -453,6 +456,7 @@ in
   systemd.services.searx = {
     wants = [ "network-online.target" "searxng-engines.service" ];
     after = [ "network-online.target" "searxng-engines.service" ];
+    environment.SEARXNG_RANK_URL = "${engines}/rank";
     serviceConfig = hardened // {
       Restart = "on-failure";
       RestartSec = 3;

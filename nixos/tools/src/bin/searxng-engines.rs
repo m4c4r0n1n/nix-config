@@ -16,6 +16,7 @@ const ORIGINS: [&str; 2] = ["http://127.0.0.1:8888", "http://localhost:8888"];
 const UA: &str = "Mozilla/5.0 (X11; Linux x86_64; rv:140.0) Gecko/20100101 Firefox/140.0";
 const MAX_QUERY: usize = 4096;
 const MAX_BODY: u64 = 64 << 20;
+const MAX_RANK: u64 = 4 << 20;
 const WORKERS: usize = 16;
 const BASES: [&str; 3] = ["yandex", "duckduckgo", "google cse"];
 const MODES_URL: &str = "https://hashcat.net/wiki/doku.php?id=example_hashes";
@@ -333,6 +334,166 @@ fn shopping(params: &HashMap<String, String>) -> Found {
     all.extend(yandex);
     all.retain(|item| seen.insert(text(&item["url"])));
     Ok(all)
+}
+
+// DuckDuckGo and Yahoo show Bing's list, so together they count as one opinion.
+const BING: [&str; 4] = ["bing", "duckduckgo", "duckduckgo web", "yahoo"];
+const FILLER: [&str; 40] = [
+    "a", "an", "and", "are", "as", "at", "be", "by", "can", "did", "do", "does", "for", "from", "had", "has", "have",
+    "how", "i", "in", "is", "it", "my", "of", "on", "or", "that", "the", "this", "to", "was", "were", "what", "when",
+    "where", "which", "who", "why", "with", "you",
+];
+const STATES: [(&str, &str); 50] = [
+    ("AL", "alabama"), ("AK", "alaska"), ("AZ", "arizona"), ("AR", "arkansas"), ("CA", "california"),
+    ("CO", "colorado"), ("CT", "connecticut"), ("DE", "delaware"), ("FL", "florida"), ("GA", "georgia"),
+    ("HI", "hawaii"), ("ID", "idaho"), ("IL", "illinois"), ("IN", "indiana"), ("IA", "iowa"), ("KS", "kansas"),
+    ("KY", "kentucky"), ("LA", "louisiana"), ("ME", "maine"), ("MD", "maryland"), ("MA", "massachusetts"),
+    ("MI", "michigan"), ("MN", "minnesota"), ("MS", "mississippi"), ("MO", "missouri"), ("MT", "montana"),
+    ("NE", "nebraska"), ("NV", "nevada"), ("NH", "new hampshire"), ("NJ", "new jersey"), ("NM", "new mexico"),
+    ("NY", "new york"), ("NC", "north carolina"), ("ND", "north dakota"), ("OH", "ohio"), ("OK", "oklahoma"),
+    ("OR", "oregon"), ("PA", "pennsylvania"), ("RI", "rhode island"), ("SC", "south carolina"),
+    ("SD", "south dakota"), ("TN", "tennessee"), ("TX", "texas"), ("UT", "utah"), ("VT", "vermont"),
+    ("VA", "virginia"), ("WA", "washington"), ("WV", "west virginia"), ("WI", "wisconsin"), ("WY", "wyoming"),
+];
+
+fn stem(word: String) -> String {
+    if word.len() < 4 || !word.is_ascii() || word.ends_with("ss") || word.ends_with("us") || word.ends_with("is") {
+        return word;
+    }
+    match word.strip_suffix("ies") {
+        Some(root) if root.len() > 2 => format!("{root}y"),
+        _ => word.strip_suffix('s').map(str::to_string).unwrap_or(word),
+    }
+}
+
+fn stems(text: &str) -> Vec<String> {
+    words(text).into_iter().map(stem).collect()
+}
+
+// "Greenville, SC" also counts as South Carolina, and the other way round.
+fn with_states(text: &str) -> Vec<String> {
+    static CODE: OnceLock<Regex> = OnceLock::new();
+    let code = CODE.get_or_init(|| re(r"\b([A-Z])\.?([A-Z])\b"));
+    let mut out = stems(text);
+    let codes: HashSet<String> = code.captures_iter(text).map(|c| format!("{}{}", &c[1], &c[2])).collect();
+    let plain = format!(" {} ", words(text).join(" "));
+    for (short, name) in STATES {
+        if codes.contains(short) {
+            out.push(String::new());
+            out.extend(stems(name));
+        } else if plain.contains(&format!(" {name} ")) {
+            out.push(short.to_lowercase());
+        }
+    }
+    out
+}
+
+fn search_terms(q: &str) -> Vec<String> {
+    let typed = q
+        .split_whitespace()
+        .filter(|w| !w.starts_with(['-', '!', ':']) && !["site:", "filetype:", "inurl:", "intitle:"].iter().any(|op| w.starts_with(op)))
+        .collect::<Vec<_>>()
+        .join(" ");
+    let all = words(&typed);
+    let useful: Vec<String> = all.iter().filter(|w| !FILLER.contains(&w.as_str())).cloned().collect();
+    let mut seen = HashSet::new();
+    let mut terms: Vec<String> = if useful.is_empty() { all } else { useful }.into_iter().map(stem).collect();
+    terms.retain(|t| seen.insert(t.clone()));
+    terms.truncate(32);
+    terms
+}
+
+fn trust(engines: &Value, weights: &Value) -> f64 {
+    let mut votes: HashMap<&str, f64> = HashMap::new();
+    for engine in engines.as_array().into_iter().flatten().filter_map(Value::as_str) {
+        let source = if BING.contains(&engine) { "bing" } else { engine };
+        let weight = weights[engine].as_f64().unwrap_or(1.0);
+        let vote = votes.entry(source).or_insert(0.0);
+        *vote = vote.max(weight);
+    }
+    votes.values().sum()
+}
+
+// Old Google style: a page that has all the words beats a popular page that skips some, words that few
+// results have count for more, and words next to each other in the search should be next to each other on the page.
+fn rank(q: &str, weights: &Value, results: &[Value]) -> Vec<f64> {
+    let terms = search_terms(q);
+    let typed = words(q).concat();
+    let pages: Vec<(Vec<String>, Vec<String>)> = results
+        .iter()
+        .map(|r| {
+            let url = text(&r["url"]);
+            let rest = format!("{} \n {}", text(&r["content"]), strip_scheme(&url));
+            (with_states(&text(&r["title"])), with_states(&rest))
+        })
+        .collect();
+    // "South Carolina" is one place, so its two words share one vote.
+    let mut share = vec![1.0; terms.len()];
+    for (_, name) in STATES {
+        let name = stems(name);
+        if let Some(at) = terms.windows(name.len()).position(|w| w == name) {
+            share[at..at + name.len()].fill(1.0 / name.len() as f64);
+        }
+    }
+    let rarity: Vec<f64> = terms
+        .iter()
+        .zip(&share)
+        .map(|(t, share)| match pages.iter().filter(|(title, rest)| title.contains(t) || rest.contains(t)).count() {
+            0 => 0.0,
+            found => share * (1.0 + 0.5 * (pages.len() as f64 / found as f64).ln()),
+        })
+        .collect();
+    let total: f64 = rarity.iter().sum();
+    results
+        .iter()
+        .zip(&pages)
+        .map(|(result, (title, rest))| {
+            let mut relevance = 1.0;
+            if total > 0.0 {
+                let hits: f64 = terms
+                    .iter()
+                    .zip(&rarity)
+                    .map(|(t, w)| if title.contains(t) { *w } else if rest.contains(t) { 0.8 * w } else { 0.0 })
+                    .sum();
+                relevance = hits / total;
+                if terms.len() > 1 {
+                    let near = terms.windows(2).filter(|p| title.windows(2).chain(rest.windows(2)).any(|w| w == *p)).count();
+                    relevance = 0.85 * relevance + 0.15 * near as f64 / (terms.len() - 1) as f64;
+                }
+            }
+            let best = result["positions"].as_array().into_iter().flatten().filter_map(Value::as_f64).fold(100.0, f64::min).max(1.0);
+            let named = if site_name(&text(&result["url"])).is_some_and(|n| n == typed) { 1.5 } else { 1.0 };
+            let host = match result["priority"].as_str() {
+                Some("high") => 1.25,
+                Some("low") => 0.4,
+                _ => 1.0,
+            };
+            trust(&result["engines"], weights) * relevance.powi(3) * host * named / (10.0 + best)
+        })
+        .collect()
+}
+
+// "home depot" is a search for homedepot.com.
+fn site_name(url: &str) -> Option<String> {
+    let host = Url::parse(url).ok()?.host_str()?.to_string();
+    let host = host.strip_prefix("www.").unwrap_or(&host);
+    host.split_once('.').map(|(name, _)| name.replace('-', ""))
+}
+
+fn rank_request(request: &mut Request) -> Result<Value, Fail> {
+    let mut raw = Vec::new();
+    request.as_reader().take(MAX_RANK + 1).read_to_end(&mut raw).map_err(|_| Fail::Input)?;
+    if raw.len() as u64 > MAX_RANK {
+        return Err(Fail::Input);
+    }
+    rank_body(&raw)
+}
+
+fn rank_body(raw: &[u8]) -> Result<Value, Fail> {
+    let data: Value = serde_json::from_slice(raw).map_err(|_| Fail::Input)?;
+    let q = data["q"].as_str().filter(|q| q.len() <= MAX_QUERY).ok_or(Fail::Input)?;
+    let results = data["results"].as_array().filter(|r| r.len() <= 1000).ok_or(Fail::Input)?;
+    Ok(json!({ "scores": rank(q, &data["weights"], results) }))
 }
 
 fn valid_site(site: &str) -> bool {
@@ -721,10 +882,16 @@ fn reply(request: Request, code: u16, data: Value, origin: Option<&str>) {
     let _ = request.respond(response);
 }
 
-fn handle(request: Request, hashes: Option<&Hashes>) {
+fn handle(mut request: Request, hashes: Option<&Hashes>) {
     let (route, raw) = request.url().split_once('?').unwrap_or((request.url(), ""));
     let route = route.to_string();
     let params: HashMap<String, String> = form_urlencoded::parse(raw.as_bytes()).into_owned().collect();
+    if route == "/rank" && *request.method() == tiny_http::Method::Post {
+        return match rank_request(&mut request) {
+            Ok(scores) => reply(request, 200, scores, None),
+            Err(_) => reply(request, 400, json!({}), None),
+        };
+    }
     if *request.method() != tiny_http::Method::Get {
         return reply(request, 405, json!({}), None);
     }
@@ -851,5 +1018,63 @@ mod tests {
         assert!(has_all("Apple Air Pods Pro 2", &words("airpods pro 2")));
         assert!(has_all("Playstation 5 Disc Console 1TB", &words("ps5 console")));
         assert!(!has_all("Xbox Series X Console", &words("ps5 console")));
+    }
+    fn order(q: &str, results: Value) -> Vec<String> {
+        let weights = json!({ "google cse": 2.0, "duckduckgo": 1.5, "duckduckgo web": 1.5, "yandex": 0.8, "bing": 0.5 });
+        let results = results.as_array().unwrap();
+        let mut scored: Vec<(f64, String)> =
+            rank(q, &weights, results).into_iter().zip(results).map(|(s, r)| (s, text(&r["title"]))).collect();
+        scored.sort_by(|a, b| b.0.total_cmp(&a.0));
+        scored.into_iter().map(|(_, title)| title).collect()
+    }
+
+    #[test]
+    fn rank_prefers_every_word() {
+        let bing = json!(["bing", "duckduckgo", "duckduckgo web"]);
+        let titles = order(
+            "movie ticket prices in 2004 south carolina",
+            json!([
+                { "title": "Cost of a Movie Ticket the Year You Were Born", "content": "", "url": "https://a.com/", "engines": bing, "positions": [1, 1, 1] },
+                { "title": "South Carolina 2004 tax credit maps", "content": "", "url": "https://e.com/", "engines": ["google cse"], "positions": [1] },
+                { "title": "Movie ticket prices through the years", "content": "", "url": "https://f.com/", "engines": ["google cse"], "positions": [1] },
+                { "title": "Google Translate", "content": "", "url": "https://b.com/", "engines": ["yandex"], "positions": [1] },
+                { "title": "Movie ticket prices rise in Greenville, SC", "content": "June 2004", "url": "https://c.com/", "engines": ["google cse"], "positions": [9] },
+                { "title": "2004 South Carolina football", "content": "", "url": "https://d.com/", "engines": ["yandex"], "positions": [2] },
+            ]),
+        );
+        assert_eq!(titles[0], "Movie ticket prices rise in Greenville, SC");
+        assert_eq!(titles[5], "Google Translate");
+        let at = |title: &str| titles.iter().position(|t| t.starts_with(title));
+        assert!(at("Movie ticket prices through") < at("South Carolina 2004 tax"));
+    }
+
+    #[test]
+    fn rank_counts_bing_once() {
+        let weights = json!({ "bing": 0.5, "duckduckgo": 1.5, "duckduckgo web": 1.5, "google cse": 2.0 });
+        assert_eq!(trust(&json!(["bing", "duckduckgo", "duckduckgo web"]), &weights), 1.5);
+        assert_eq!(trust(&json!(["bing", "google cse"]), &weights), 2.5);
+    }
+
+    #[test]
+    fn rank_terms() {
+        assert_eq!(site_name("https://www.home-depot.com/b").as_deref(), Some("homedepot"));
+        assert_eq!(site_name("not a url"), None);
+        assert_eq!(search_terms("the cheapest hotels in cities -hilton site:x.com"), ["cheapest", "hotel", "city"]);
+        assert_eq!(search_terms("how does dns work"), ["dns", "work"]);
+        assert_eq!(search_terms("who is it"), ["who", "is", "it"]);
+        assert!(with_states("Charleston, S.C.").contains(&"carolina".to_string()));
+        assert!(with_states("Charleston, South Carolina").contains(&"sc".to_string()));
+        assert!(rank("x", &json!({}), &[]).is_empty());
+    }
+
+    #[test]
+    fn rank_rejects_bad_input() {
+        let long = json!({ "q": "a".repeat(MAX_QUERY + 1), "results": [] }).to_string();
+        let many = json!({ "q": "a", "results": vec![json!({}); 1001] }).to_string();
+        for raw in ["", "[]", "{\"q\":1,\"results\":[]}", "{\"q\":\"a\"}", "{\"q\":\"a\",\"results\":{}}", &long, &many] {
+            assert!(matches!(rank_body(raw.as_bytes()), Err(Fail::Input)));
+        }
+        let odd = rank_body(br#"{"q":"a","weights":[],"results":[{"title":5,"positions":"x","engines":null},7]}"#);
+        assert!(odd.is_ok_and(|v| v["scores"].as_array().unwrap().iter().all(|s| s.as_f64().is_some_and(f64::is_finite))));
     }
 }

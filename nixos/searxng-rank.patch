@@ -1,0 +1,63 @@
+--- a/searx/search/__init__.py
++++ b/searx/search/__init__.py
+@@ -5,7 +5,10 @@
+ 
+ import typing as t
+ 
++import json
++import os
+ import threading
++import urllib.request
+ from timeit import default_timer
+ from uuid import uuid4
+ 
+@@ -14,6 +17,7 @@
+ from searx import logger
+ from searx import settings
+ import searx.answerers
++import searx.engines
+ import searx.plugins
+ from searx.engines import load_engines
+ from searx.external_bang import get_bang_url
+@@ -207,5 +211,41 @@
+ 
+         searx.plugins.STORAGE.post_search(self.request, self)
+         self.result_container.close()
++        if {"general", "it", "security"}.intersection(self.search_query.categories):
++            self._rank()
+ 
+         return self.result_container
++
++    def _rank(self):
++        url = os.environ.get("SEARXNG_RANK_URL")
++        results = self.result_container.get_ordered_results()
++        if not url or not results:
++            return
++        body = {
++            "q": self.search_query.query,
++            "weights": {name: getattr(engine, "weight", 1) for name, engine in searx.engines.engines.items()},
++            "results": [
++                {
++                    "title": str(result.title or ""),
++                    "content": str(result.content or ""),
++                    "url": result.url or "",
++                    "engines": list(result.engines),
++                    "positions": result.positions,
++                    "priority": result.priority,
++                }
++                for result in results
++            ],
++        }
++        try:
++            request = urllib.request.Request(url, json.dumps(body).encode(), {"Content-Type": "application/json"})
++            with urllib.request.urlopen(request, timeout=1) as response:
++                scores = json.load(response)["scores"]
++            for result, score in zip(results, scores, strict=True):
++                result.score = score
++        except (OSError, ValueError, KeyError) as e:
++            logger.warning("ranking skipped: %s", e)
++            return
++        # The stock order puts results with a picture in a block of their own, far below their score.
++        self.result_container._main_results_sorted = sorted(  # pylint: disable=protected-access
++            results, key=lambda result: result.score, reverse=True
++        )
