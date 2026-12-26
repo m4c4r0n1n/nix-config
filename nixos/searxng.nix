@@ -263,6 +263,9 @@ in
           "^(.*\\.)?w3schools\\.com$"
           "^(.*\\.)?tutorialspoint\\.com$"
           "^(.*\\.)?javatpoint\\.com$"
+          "^(.*\\.)?instagram\\.com$"
+          "^(.*\\.)?facebook\\.com$"
+          "^(.*\\.)?tiktok\\.com$"
         ];
         remove = [ "^(.*\\.)?pinterest\\.[a-z.]+$" spamPattern ];
         high_priority = [
@@ -347,6 +350,11 @@ in
           disabled = false;
           weight = 0.5;
         }
+        (jsonEngine "wikipedia articles" "wpa" "wiki?q={query}" {
+          categories = [ "general" ];
+          timeout = 3.0;
+          disabled = false;
+        })
         (jsonEngine "best prices" "buy" "shopping?q={query}&page={pageno}&lang={lang}&sites=${lib.concatStringsSep "," stores}" {
           categories = [ "shopping" ];
           paging = true;

@@ -1,0 +1,32 @@
+--- a/src/app_videofetch.cpp
++++ b/src/app_videofetch.cpp
+@@ -80,6 +80,20 @@
+     return out;
+ }
+ 
++std::string vf_plain_words(const std::string& s) {
++    std::string out;
++    for (size_t i = 0; i < s.size();) {
++        const size_t start = i;
++        const uint32_t cp = utf8_decode(s, i);
++        const bool symbol = cp < 0x80 ? !std::isalnum(static_cast<int>(cp)) && cp != '\''
++                                      : (cp >= 0x2000 && cp < 0x2C00) || cp == 0x3000 || (cp >= 0xFE00 && cp < 0xFE10) || (cp >= 0x1F000 && cp < 0x20000);
++        if (!symbol) out.append(s, start, i - start);
++        else if (!out.empty() && out.back() != ' ') out += ' ';
++    }
++    if (!out.empty() && out.back() == ' ') out.pop_back();
++    return out.empty() ? s : out;
++}
++
+ std::string vf_lower(std::string s) {
+     for (char& c : s) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+     return s;
+@@ -465,7 +479,7 @@
+                     for (const std::string& q : queries) {
+                         OnlineSource src;
+                         auto hits = src.search_videos(q, 10);
+-                        if (hits.empty()) hits = src.search_videos(q, 10);   // (one more try: a single failed yt-dlp call must not empty the list)
++                        if (hits.empty()) hits = src.search_videos(vf_plain_words(q), 10);   // (one more try: a single failed yt-dlp call must not empty the list)
+                         lists.push_back(std::move(hits));
+                     }
+                     std::vector<OnlineResult> merged;   // alternating, without doubles

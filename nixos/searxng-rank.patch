@@ -1,3 +1,21 @@
+--- a/searx/results.py
++++ b/searx/results.py
+@@ -68,6 +68,7 @@
+         self.suggestions = set()
+         self.answers = AnswerSet()
+         self.corrections = set()
++        self.texts: dict[int, list[str]] = defaultdict(list)
+ 
+         self.engine_data: dict[str, dict[str, str]] = defaultdict(dict)
+         self._closed: bool = False
+@@ -170,6 +171,7 @@
+         with self._lock:
+ 
+             merged = self.main_results_map.get(result_hash)
++            self.texts[id(merged or result)].append(str(result.content or ""))
+             if not merged:
+                 # if there is no duplicate in the merged results, append result
+                 result.positions = [position]
 --- a/searx/search/__init__.py
 +++ b/searx/search/__init__.py
 @@ -5,7 +5,10 @@
@@ -11,7 +29,7 @@
  from timeit import default_timer
  from uuid import uuid4
  
-@@ -14,6 +17,7 @@
+@@ -14,9 +17,11 @@
  from searx import logger
  from searx import settings
  import searx.answerers
@@ -19,7 +37,11 @@
  import searx.plugins
  from searx.engines import load_engines
  from searx.external_bang import get_bang_url
-@@ -207,5 +211,41 @@
++from searx.result_types import Answer
+ from searx.metrics import initialize as initialize_metrics, counter_inc
+ from searx.network import initialize as initialize_network, check_network_configuration
+ from searx.results import ResultContainer
+@@ -207,5 +212,46 @@
  
          searx.plugins.STORAGE.post_search(self.request, self)
          self.result_container.close()
@@ -40,6 +62,7 @@
 +                {
 +                    "title": str(result.title or ""),
 +                    "content": str(result.content or ""),
++                    "texts": self.result_container.texts[id(result)],
 +                    "url": result.url or "",
 +                    "engines": list(result.engines),
 +                    "positions": result.positions,
@@ -51,13 +74,17 @@
 +        try:
 +            request = urllib.request.Request(url, json.dumps(body).encode(), {"Content-Type": "application/json"})
 +            with urllib.request.urlopen(request, timeout=1) as response:
-+                scores = json.load(response)["scores"]
-+            for result, score in zip(results, scores, strict=True):
++                ranked = json.load(response)
++            for result, score, text in zip(results, ranked["scores"], ranked["texts"], strict=True):
 +                result.score = score
++                result.content = text
++            if self.search_query.pageno == 1:
++                for found in ranked["answers"]:
++                    self.result_container.answers.add(Answer(answer=found["answer"], url=found["url"]))
 +        except (OSError, ValueError, KeyError) as e:
 +            logger.warning("ranking skipped: %s", e)
 +            return
 +        # The stock order puts results with a picture in a block of their own, far below their score.
 +        self.result_container._main_results_sorted = sorted(  # pylint: disable=protected-access
-+            results, key=lambda result: result.score, reverse=True
++            (result for result in results if result.score > 0), key=lambda result: result.score, reverse=True
 +        )

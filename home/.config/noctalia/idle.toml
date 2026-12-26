@@ -1,0 +1,4 @@
+[idle.behavior.lock-screen-off]
+action = "screen_off"
+timeout = 0
+locked_timeout = 10

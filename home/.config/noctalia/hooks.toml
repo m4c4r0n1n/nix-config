@@ -1,2 +1,3 @@
 [hooks]
 wallpaper_changed = "/home/chrome/.local/bin/wall-static"
+session_locked = ["noctalia msg media pause", "sleep 15; noctalia msg status | grep -q '\"locked\": true' && noctalia msg dpms-off"]

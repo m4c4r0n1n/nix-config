@@ -231,7 +231,7 @@ numlock_toggle = true
 "Mod+H" = "window-focus-left"
 "Mod+J" = "window-focus-down"
 "Mod+K" = "window-focus-up"
-"Mod+L" = "window-focus-right"
+"Mod+L" = { action = "spawn noctalia msg session lock", repeat = false }
 "Mod+F1" = "window-focus-next"
 "Mod+Shift+Left" = "column-move-left"
 "Mod+Shift+Down" = "window-move-down"
@@ -523,5 +523,6 @@ action = "overview-open"
 dim = 0.0
 
 [[window_rule]]
-match.title = "^Shrimp Cat"
+match.app_id = "^com\\.mitchellh\\.ghostty$"
+match.title = "^Shrimp Cat( - Go Live| (server|tunnel|visitors|refused) \\(live( log)?\\))$"
 default_workspace = "2"

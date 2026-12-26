@@ -14,7 +14,7 @@ stdenv.mkDerivation rec {
   };
 
   # Gradients use the wallpaper palette, and YouTube streams keep their thumbnail.
-  patches = [ ./mousiki-palette.patch ./mousiki-thumbnails.patch ];
+  patches = [ ./mousiki-palette.patch ./mousiki-thumbnails.patch ./mousiki-video-search.patch ];
 
   # 50 YouTube results instead of 15, through yt-dlp: the quick script stops at 19.
   postPatch = ''
