@@ -1,4 +1,5 @@
 use std::{
+    borrow::Cow,
     collections::{BTreeMap, HashMap, HashSet},
     env, fs,
     io::Read,
@@ -10,7 +11,11 @@ use std::{
 use regex::Regex;
 use serde_json::{json, Value};
 use tiny_http::{Header, Request, Response, Server};
-use tools::facts::{self, Kind, Want};
+use tools::{
+    agree::{self, Want},
+    facts::{self, Kind},
+    pages,
+};
 use url::{form_urlencoded, Url};
 
 const ORIGINS: [&str; 2] = ["http://127.0.0.1:8888", "http://localhost:8888"];
@@ -22,6 +27,10 @@ const WORKERS: usize = 16;
 const BASES: [&str; 3] = ["yandex", "duckduckgo", "google cse"];
 const MODES_URL: &str = "https://hashcat.net/wiki/doku.php?id=example_hashes";
 const SHOWN: usize = 8;
+const OPENED: usize = 9;
+// The ways to write the first date of an answer.
+const SPELLINGS: usize = 5;
+const PATIENCE: Duration = Duration::from_millis(450);
 
 // Checked first so the usual CTF answers lead the list.
 const COMMON: [u32; 41] = [
@@ -345,7 +354,7 @@ const FILLER: [&str; 40] = [
     "where", "which", "who", "why", "with", "you",
 ];
 // Words for the same thing count as one word, in the search and on the page.
-const ALIKE: [(&str, &[&str]); 12] = [
+const ALIKE: [(&str, &[&str]); 14] = [
     ("release", &["launch", "premiere", "debut"]),
     ("write", &["wrote", "written", "writer", "author"]),
     ("direct", &["director"]),
@@ -358,6 +367,8 @@ const ALIKE: [(&str, &[&str]); 12] = [
     ("weigh", &["weight", "heavy"]),
     ("die", &["died", "death", "dead"]),
     ("born", &["birth", "birthday"]),
+    ("people", &["populous", "population", "populated", "populate"]),
+    ("win", &["won", "winner", "champion", "championship"]),
 ];
 const STATES: [(&str, &str); 50] = [
     ("AL", "alabama"), ("AK", "alaska"), ("AZ", "arizona"), ("AR", "arkansas"), ("CA", "california"),
@@ -400,9 +411,20 @@ fn base(word: String) -> String {
     if silent && (!root.ends_with("eat") || root == "creat") { format!("{root}e") } else { root.to_string() }
 }
 
+// "the us", "U.S." and "United States" are one country.
+fn one_country(text: &str) -> Cow<'_, str> {
+    static USA: OnceLock<Regex> = OnceLock::new();
+    let usa = USA.get_or_init(|| re(r"\bU\.S\.(?:A\.)?|\b(?:(?i:united states)(?: of America)?|USA?|usa|(?i:the|in) us)\b"));
+    usa.replace_all(text, " usa ")
+}
+
 fn stems(text: &str) -> Vec<String> {
     static OWNER: OnceLock<Regex> = OnceLock::new();
+    static WAR: OnceLock<Regex> = OnceLock::new();
     let text = OWNER.get_or_init(|| re(r"['’]s\b")).replace_all(text, "");
+    let war = WAR.get_or_init(|| re(r"(?i)\b(?:world war|ww) ?(?:(ii|2|two)|i|1|one)\b|\b(?:first|(second)) world war\b"));
+    let text = war.replace_all(&text, |c: &regex::Captures| if c.get(1).or(c.get(2)).is_some() { "ww2" } else { "ww1" });
+    let text = one_country(&text);
     let mut out: Vec<String> = Vec::new();
     for word in words(&text) {
         if word == "out" && out.last().is_some_and(|w| ["come", "came"].contains(&w.as_str())) {
@@ -440,13 +462,14 @@ fn search_terms(q: &str) -> Vec<String> {
         .filter(|w| !w.starts_with(['-', '!', ':']) && !["site:", "filetype:", "inurl:", "intitle:"].iter().any(|op| w.starts_with(op)))
         .collect::<Vec<_>>()
         .join(" ");
+    let typed = one_country(&typed).into_owned();
     let filler = |w: &&str| !FILLER.contains(&w.to_lowercase().trim_matches(|c: char| !c.is_alphanumeric()));
     let useful = stems(&typed.split_whitespace().filter(filler).collect::<Vec<_>>().join(" "));
     let dated = facts::ask(&typed).is_some_and(|a| a.kind == Kind::Date);
     let counted = typed.to_lowercase().starts_with("how ");
     let extra = |w: &str| {
         (dated && ["first", "original", "originally", "year", "date", "day"].contains(&w))
-            || (counted && ["many", "much"].contains(&w))
+            || (counted && ["many", "much", "need", "take"].contains(&w))
     };
     let mut seen = HashSet::new();
     let mut terms: Vec<String> = useful.into_iter().filter(|w| !extra(w)).collect();
@@ -480,20 +503,32 @@ fn covers(want: Option<&Want>, terms: &[String], text: &str) -> f64 {
         return 0.0;
     }
     let near = terms.windows(2).filter(|p| found.windows(2).any(|w| w == *p)).count() as f64;
-    let value = if want.is_some_and(|w| facts::gives(w, text)) { 0.25 } else { 0.0 };
+    let value = if want.is_some_and(|w| agree::gives(w, text)) { 0.25 } else { 0.0 };
     (hits + 0.15 * near) / terms.len() as f64 + value
 }
 
-fn best_text(want: Option<&Want>, terms: &[String], proof: &[String], result: &Value) -> String {
+// The text of the engines or a piece of the page itself, whichever has more of the searched words and the answer.
+fn preview(want: Option<&Want>, terms: &[String], proof: &[String], result: &Value, page: Option<&str>) -> String {
+    let exact = &proof[..proof.len().min(SPELLINGS)];
+    let score = |text: &str| {
+        covers(want, terms, text) + if has_proof(text, exact) { 0.8 } else if has_proof(text, proof) { 0.6 } else { 0.0 }
+    };
     let texts = result["texts"].as_array().into_iter().flatten().filter_map(Value::as_str);
-    let mut best = (-1.0, "");
+    let mut best = (-1.0, String::new());
     for text in texts.chain(result["content"].as_str()) {
-        let score = covers(want, terms, text) + if has_proof(text, proof) { 0.5 } else { 0.0 };
+        let score = score(text) - 0.3 * agree::dull(text).min(0.5);
         if score > best.0 || (score == best.0 && text.len() > best.1.len()) {
-            best = (score, text);
+            best = (score, text.to_string());
         }
     }
-    best.1.to_string()
+    if let Some(page) = page {
+        let read = |text: &str| score(text) - 0.4 * agree::dull(text);
+        let found = facts::passage(page, read);
+        if !found.is_empty() && read(&found) > best.0 + 0.05 {
+            return found;
+        }
+    }
+    best.1
 }
 
 fn wiki(params: &HashMap<String, String>) -> Found {
@@ -502,70 +537,95 @@ fn wiki(params: &HashMap<String, String>) -> Found {
         return Ok(Vec::new());
     }
     let terms = search_terms(q);
-    let want = facts::wants(q);
+    let want = agree::wants(q);
     let Some(found) = facts::lookup(q, |s| covers(want.as_ref(), &terms, s)) else {
         return Ok(Vec::new());
     };
     Ok(found
         .pages
         .iter()
-        .filter(|p| covers(None, &terms, &format!("{} {}", p.title, p.passage)) >= 0.6)
+        .filter(|p| p.url.starts_with(facts::TVMAZE_PAGES) || covers(None, &terms, &format!("{} {}", p.title, p.passage)) >= 0.6)
         .map(|p| result(p.url.clone(), p.title.clone(), p.passage.clone(), String::new()))
         .collect())
 }
 
-fn has_proof(text: &str, proof: &[String]) -> bool {
+fn even(text: &str) -> String {
     static NTH: OnceLock<Regex> = OnceLock::new();
     let nth = NTH.get_or_init(|| re(r"(\d)(?:st|nd|rd|th)\b"));
-    let even = |t: &str| nth.replace_all(&t.to_lowercase().replace(',', ""), "$1").into_owned();
+    nth.replace_all(&text.to_lowercase().replace(',', ""), "$1").into_owned()
+}
+
+fn has_proof(text: &str, proof: &[String]) -> bool {
     if proof.is_empty() {
         return false;
     }
     let text = even(text);
-    proof.iter().any(|p| text.contains(&even(p)))
+    let edge = |c: Option<char>| c.is_none_or(|c| !c.is_alphanumeric());
+    proof.iter().map(|p| even(p)).filter(|p| !p.is_empty()).any(|p| {
+        text.match_indices(&p).any(|(at, _)| edge(text[..at].chars().next_back()) && edge(text[at + p.len()..].chars().next()))
+    })
 }
 
-// The fact most of the results agree with, then the one whose page the engines rank highest. A name with two
-// meanings gets both facts when neither is clearly meant, and a fact no result mentions gives way to what the sites agree on.
+// What the sites agree on, or the fact from Wikidata when it says the same or the sites say nothing clear.
+// A name with two meanings gets both facts when neither is clearly meant.
 fn answer(
     known: &[facts::Fact],
-    want: Option<&Want>,
+    want: &Want,
     terms: &[String],
     weights: &Value,
     results: &[Value],
-    texts: &[String],
+    sources: &[agree::Source],
 ) -> Vec<facts::Fact> {
+    let settled: Vec<facts::Fact> = known.iter().filter(|f| f.settled).cloned().collect();
+    if !settled.is_empty() {
+        return settled;
+    }
     let place = |url: &str| {
         let same = |r: &&Value| r["url"].as_str().is_some_and(|u| u.replace('\'', "%27") == url);
         results.iter().filter(same).map(|r| trust(&r["engines"], weights) / (1.0 + first_place(r))).fold(0.0, f64::max)
     };
     let mut all: Vec<(usize, f64, facts::Fact)> = Vec::new();
-    for fact in known {
-        let meaning = want.is_some_and(|w| w.kind == Kind::Meaning);
-        let votes = if meaning { 0 } else { texts.iter().filter(|t| has_proof(t, &fact.proof)).count() };
-        if !fact.sure && votes < 2 {
-            continue;
+    for fact in known.iter().filter(|f| agree::fits(want, f)) {
+        let votes = if want.kind == Kind::Meaning {
+            0
+        } else {
+            sources.iter().filter(|s| s.texts.iter().any(|t| has_proof(t, &fact.proof))).count()
+        };
+        if fact.sure || votes > 1 {
+            all.push((votes, place(&fact.url), fact.clone()));
         }
-        all.push((votes, place(&fact.url), fact.clone()));
     }
     all.sort_by(|a, b| b.0.cmp(&a.0).then(b.1.total_cmp(&a.1)));
-    let voted = all.first().is_some_and(|(votes, _, _)| *votes > 0);
+    // A remake is often mentioned on as many pages as the original, whose name is the one that was typed.
+    let most = all.first().map_or(0, |(votes, _, _)| *votes);
+    if let Some(at) = all.iter().position(|(votes, _, f)| f.exact && *votes > 0 && votes * 2 >= most) {
+        let named = all.remove(at);
+        all.insert(0, named);
+    }
+    let votes = all.first().map_or(0, |(votes, _, _)| *votes);
     let both = matches!(&all[..], [(first, _, a), (second, _, b), ..] if a.exact && b.exact && second * 2 >= *first);
     all.truncate(if both { 2 } else { 1 });
     let facts: Vec<facts::Fact> = all.into_iter().map(|(_, _, fact)| fact).collect();
-    if voted {
+    if want.kind == Kind::Meaning && !facts.is_empty() {
         return facts;
     }
-    let sources: Vec<facts::Source> = results
-        .iter()
-        .zip(texts)
-        .filter(|(r, t)| covers(None, terms, &format!("{} {t}", text(&r["title"]))) >= 0.7)
-        .filter_map(|(r, t)| {
-            let url = r["url"].as_str()?;
-            Some(facts::Source { host: Url::parse(url).ok()?.host_str()?.to_string(), url, text: t, low: r["priority"] == "low" })
-        })
-        .collect();
-    want.and_then(|w| facts::agreed(w, &sources, |s| covers(None, terms, s))).map_or(facts, |fact| vec![fact])
+    let Some(found) = agree::agreed(want, terms, sources, &|s| covers(None, terms, s), &stems) else {
+        return facts;
+    };
+    let same = |f: &facts::Fact| f.proof.iter().any(|p| has_proof(p, &found.fact.proof)) || found.fact.proof.iter().any(|p| has_proof(p, &f.proof));
+    let full = |f: &facts::Fact| match want.kind {
+        Kind::Date => f.proof.len() >= found.fact.proof.len().min(5),
+        Kind::Name => f.proof.len() < 4,
+        _ => true,
+    };
+    // The date the pages agree on can be that of the remake.
+    let other = known.iter().any(|f| !f.exact && same(f));
+    match facts.first() {
+        Some(fact) if fact.exact && votes > 0 && other => facts,
+        Some(fact) if votes > 0 && same(fact) && full(fact) => facts,
+        Some(_) if found.sites == 0 || (votes > found.sites && !found.clear) => facts,
+        _ => vec![found.fact],
+    }
 }
 
 fn first_place(result: &Value) -> f64 {
@@ -576,7 +636,7 @@ fn first_place(result: &Value) -> f64 {
 // results have count for more, and words next to each other in the search should be next to each other on the page.
 fn rank(q: &str, weights: &Value, results: &[Value], texts: &[String], proof: &[String]) -> Vec<f64> {
     let terms = search_terms(q);
-    let want = facts::wants(q);
+    let want = agree::wants(q);
     let typed = words(q).concat();
     let pages: Vec<(Vec<String>, Vec<String>)> = results
         .iter()
@@ -634,7 +694,7 @@ fn rank(q: &str, weights: &Value, results: &[Value], texts: &[String], proof: &[
             let page = [text(&result["title"]), shown.clone()];
             let answers = if page.iter().any(|t| has_proof(t, proof)) {
                 2.5
-            } else if want.as_ref().is_some_and(|w| page.iter().any(|t| facts::gives(w, t))) {
+            } else if want.as_ref().is_some_and(|w| page.iter().any(|t| agree::gives(w, t))) {
                 1.6
             } else {
                 1.0
@@ -675,18 +735,99 @@ fn rank_body(raw: &[u8]) -> Result<Value, Fail> {
     let data: Value = serde_json::from_slice(raw).map_err(|_| Fail::Input)?;
     let q = data["q"].as_str().filter(|q| q.len() <= MAX_QUERY).ok_or(Fail::Input)?;
     let results = data["results"].as_array().filter(|r| r.len() <= 1000).ok_or(Fail::Input)?;
+    let weights = &data["weights"];
     let terms = search_terms(q);
-    let want = facts::wants(q);
-    let pick = |proof: &[String]| results.iter().map(|r| best_text(want.as_ref(), &terms, proof, r)).collect::<Vec<_>>();
-    let texts = pick(&[]);
+    let want = agree::wants(q);
+    let url = |r: &'_ Value| text(&r["url"]);
+    let urls: Vec<String> = results.iter().map(url).collect();
+    let show = |proof: &[String], open: &HashMap<String, Arc<str>>| {
+        let one = |(r, url): (&Value, &String)| preview(want.as_ref(), &terms, proof, r, open.get(url).map(|p| &**p));
+        thread::scope(|s| {
+            let jobs: Vec<_> = results.iter().zip(&urls).map(|pair| s.spawn(move || one(pair))).collect();
+            jobs.into_iter().map(|job| job.join().unwrap_or_default()).collect::<Vec<String>>()
+        })
+    };
+    let texts = show(&[], &HashMap::new());
+    let scores = rank(q, weights, results, &texts, &[]);
+    let mut order: Vec<usize> = (0..results.len()).filter(|i| scores[*i] > 0.0).collect();
+    order.sort_by(|a, b| scores[*b].total_cmp(&scores[*a]));
+    let mut open = HashMap::new();
+    if data["open"] == true {
+        let top: Vec<&str> = order.iter().take(OPENED).map(|i| urls[*i].as_str()).collect();
+        pages::open(top.iter().copied());
+        open = pages::read(&top, PATIENCE);
+        let rest: Vec<&str> = urls.iter().map(String::as_str).collect();
+        open.extend(pages::read(&rest, Duration::ZERO));
+    }
+    let titles: Vec<String> = results.iter().map(|r| text(&r["title"])).collect();
+    let sources: Vec<agree::Source> = order
+        .iter()
+        .take(30)
+        .enumerate()
+        .filter_map(|(place, &i)| {
+            let mut texts: Vec<&str> = results[i]["texts"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+            texts.extend(results[i]["content"].as_str().filter(|_| texts.is_empty()));
+            texts.extend(open.get(&urls[i]).map(|p| &**p));
+            Some(agree::Source {
+                host: Url::parse(&urls[i]).ok()?.host_str()?.to_string(),
+                url: &urls[i],
+                title: &titles[i],
+                texts,
+                low: results[i]["priority"] == "low",
+                high: results[i]["priority"] == "high",
+                place,
+            })
+        })
+        .collect();
     let known = facts::known(q);
     let known = known.as_ref().map_or(&[][..], |k| &k.facts);
-    let found = answer(known, want.as_ref(), &terms, &data["weights"], results, &texts);
-    let proof: Vec<String> = found.iter().flat_map(|f| f.proof.clone()).collect();
-    let texts = if proof.is_empty() { texts } else { pick(&proof) };
-    let scores = rank(q, &data["weights"], results, &texts, &proof);
+    let found = want.as_ref().map(|w| answer(known, w, &terms, weights, results, &sources)).unwrap_or_default();
+    let mut proof: Vec<String> = found.iter().flat_map(|f| f.proof.clone()).collect();
+    // A page that has only the year still has the answer.
+    if want.as_ref().is_some_and(|w| w.kind == Kind::Date) && proof.len() >= SPELLINGS {
+        proof.extend(proof[0].rsplit(' ').next().map(str::to_string));
+    }
+    let mut texts = if proof.is_empty() && open.is_empty() { texts } else { show(&proof, &open) };
+    let from = found.iter().filter(|f| !f.quote.is_empty()).find_map(|f| Some((urls.iter().position(|u| *u == f.url)?, f)));
+    if let Some((at, fact)) = from {
+        texts[at] = fact.quote.clone();
+    }
+    let mut scores = rank(q, weights, results, &texts, &proof);
+    // The first result always has the answer in its own text.
+    let most = scores.iter().copied().fold(0.0, f64::max);
+    let exact = &proof[..proof.len().min(SPELLINGS)];
+    let shows = (0..results.len()).filter(|i| scores[*i] > 0.0 && has_proof(&texts[*i], &proof));
+    let better = |i: &usize| (has_proof(&texts[*i], exact), scores[*i]);
+    if let Some(first) = from.map(|(at, _)| at).or_else(|| shows.max_by(|a, b| better(a).partial_cmp(&better(b)).unwrap())) {
+        scores[first] = most * 1.01;
+    }
     let answers: Vec<Value> = found.iter().map(|f| json!({ "answer": f.answer, "url": f.url })).collect();
-    Ok(json!({ "scores": scores, "texts": texts, "answers": answers }))
+    Ok(json!({ "scores": scores, "texts": texts, "answers": answers, "bold": bold(&terms, &proof, &texts) }))
+}
+
+// The words to print in bold: other forms of the searched words, and the answer.
+fn bold(terms: &[String], proof: &[String], texts: &[String]) -> Vec<String> {
+    let mut seen = HashSet::new();
+    let useful = |w: &str| !FILLER.contains(&w.to_lowercase().as_str()) && (w.len() > 1 || w.chars().all(char::is_numeric)) && !w.is_empty();
+    let trim = |w: &str| w.trim_matches(|c: char| !c.is_alphanumeric()).to_string();
+    let answer = proof.iter().take(8).flat_map(|p| p.split_whitespace()).map(trim);
+    let forms = texts.iter().flat_map(|t| t.split(|c: char| !c.is_alphanumeric())).filter(|w| w.len() > 2).map(str::to_string);
+    let forms: Vec<String> = forms.filter(|w| seen.insert(w.to_lowercase())).collect::<Vec<_>>();
+    let forms = forms.into_iter().filter(|w| stems(w).iter().any(|s| terms.contains(s)));
+    let mut out: Vec<String> = answer.chain(forms).filter(|w| useful(w)).collect();
+    let mut once = HashSet::new();
+    out.retain(|w| once.insert(w.to_lowercase()));
+    out.truncate(60);
+    out
+}
+
+// Engines finish one by one, so the pages of the quick ones are already open when the slow ones are done.
+fn open_request(request: &mut Request) -> Result<(), Fail> {
+    let mut raw = Vec::new();
+    request.as_reader().take(MAX_RANK + 1).read_to_end(&mut raw).map_err(|_| Fail::Input)?;
+    let urls: Vec<String> = serde_json::from_slice(&raw).map_err(|_| Fail::Input)?;
+    pages::open(urls.iter().take(5).map(String::as_str));
+    Ok(())
 }
 
 fn valid_site(site: &str) -> bool {
@@ -758,21 +899,22 @@ fn site(params: &HashMap<String, String>) -> Found {
         .collect())
 }
 
+// Bing's own links answer with an empty page once SearXNG has cleaned them, but the data at the end of its page
+// has the address at the store for each offer.
+fn store_links(html: &str) -> HashMap<&str, String> {
+    static PATTERNS: OnceLock<[Regex; 2]> = OnceLock::new();
+    let [url, id] = PATTERNS.get_or_init(|| [re(r"^\\u0022:\\u0022(.*?)\\u0022"), re(r"\\u0022GlobalOfferId\\u0022:\\u0022(\d+)\\u0022")]);
+    html.split(r"\u0022PageUrl")
+        .skip(1)
+        .filter_map(|part| {
+            let link: String = serde_json::from_str(&format!("\"{}\"", &url.captures(part)?[1])).ok()?;
+            let store = Url::parse(&link).ok().filter(|u| ["http", "https"].contains(&u.scheme()))?;
+            Some((id.captures(part)?.get(1)?.as_str(), store.to_string()))
+        })
+        .collect()
+}
+
 fn bing_shopping(params: &HashMap<String, String>) -> Found {
-    static PATTERNS: OnceLock<[Regex; 8]> = OnceLock::new();
-    let [item, link, title, price, seller, image, tags, href] = PATTERNS.get_or_init(|| {
-        [
-            re(r#"(?s)<li[^>]*class="[^"]*\bbr-item\b[^"]*"[^>]*>(.*?)</li>"#),
-            re(r#"(?s)<a[^>]*class="[^"]*\bbr-titlelink\b[^"]*"[^>]*>(.*?)</a>"#),
-            re(r#"<span[^>]*title="([^"]*)""#),
-            re(r#"(?s)<div[^>]*class="[^"]*\bpd-price\b[^"]*"[^>]*>(.*?)</div>"#),
-            re(r#"(?s)<div[^>]*class="(?:[^"]* )?br-sellerName(?: [^"]*)?"[^>]*>(.*?)</div>"#),
-            re(r#"<img[^>]*\bsrc="(https://th\.bing\.com/[^"]*)""#),
-            re(r"<[^>]*>"),
-            re(r#"href="([^"]*)""#),
-        ]
-    });
-    let clean = |html: &str| html_escape::decode_html_entities(&tags.replace_all(html, " ")).split_whitespace().collect::<Vec<_>>().join(" ");
     let q = query(params)?;
     let html = body(
         agent()
@@ -781,30 +923,47 @@ fn bing_shopping(params: &HashMap<String, String>) -> Found {
             .set("Accept-Language", "en-US,en;q=0.9")
             .set("Cookie", "_EDGE_CD=m=en-us&u=en-us"),
     )?;
+    Ok(bing_offers(q, &html))
+}
+
+fn bing_offers(q: &str, html: &str) -> Vec<Value> {
+    static PATTERNS: OnceLock<[Regex; 8]> = OnceLock::new();
+    let [item, link, title, price, seller, image, tags, offer] = PATTERNS.get_or_init(|| {
+        [
+            re(r#"(?s)<li([^>]*class="[^"]*\bbr-item\b[^"]*"[^>]*)>(.*?)</li>"#),
+            re(r#"(?s)<a[^>]*class="[^"]*\bbr-titlelink\b[^"]*"[^>]*>(.*?)</a>"#),
+            re(r#"<span[^>]*title="([^"]*)""#),
+            re(r#"(?s)<div[^>]*class="[^"]*\bpd-price\b[^"]*"[^>]*>(.*?)</div>"#),
+            re(r#"(?s)<div[^>]*class="(?:[^"]* )?br-sellerName(?: [^"]*)?"[^>]*>(.*?)</div>"#),
+            re(r#"<img[^>]*\bsrc="(https://th\.bing\.com/[^"]*)""#),
+            re(r"<[^>]*>"),
+            re(r#"data-offerId="(\d+)""#),
+        ]
+    });
+    let clean = |html: &str| html_escape::decode_html_entities(&tags.replace_all(html, " ")).split_whitespace().collect::<Vec<_>>().join(" ");
+    let stores = store_links(html);
     let mut results = Vec::new();
-    for block in item.captures_iter(&html) {
-        let block = &block[1];
-        let Some(anchor) = link.find(block) else {
+    for found in item.captures_iter(html) {
+        let block = &found[2];
+        let (Some(anchor), Some(id)) = (link.find(block), offer.captures(&found[1])) else {
             continue;
         };
         let anchor_html = anchor.as_str();
-        let mut url = href.captures(anchor_html).map(|c| html_escape::decode_html_entities(&c[1]).to_string()).unwrap_or_default();
         let mut name = title.captures(anchor_html).map(|c| html_escape::decode_html_entities(&c[1]).to_string()).unwrap_or_default();
         if name.is_empty() {
             name = clean(anchor_html);
         }
-        if url.is_empty() || name.is_empty() {
+        if name.is_empty() {
             continue;
         }
-        if url.starts_with('/') {
-            url = format!("https://www.bing.com{url}");
-        }
+        let details = || format!("https://www.bing.com/shop/productdetails?goid={}&q={}", &id[1], encode(q));
+        let url = stores.get(&id[1]).cloned().unwrap_or_else(details);
         let cost = price.captures(block).map(|c| clean(&c[1])).unwrap_or_default();
         let info: Vec<String> = seller.captures(block).map(|c| clean(&c[1])).into_iter().filter(|s| !s.is_empty()).collect();
         let thumbnail = image.captures(block).map(|c| html_escape::decode_html_entities(&c[1]).to_string()).unwrap_or_default();
         results.push(product(url, name, cost, info, thumbnail));
     }
-    Ok(results)
+    results
 }
 
 struct Hashes {
@@ -1085,6 +1244,10 @@ fn handle(mut request: Request, hashes: Option<&Hashes>) {
             Err(_) => reply(request, 400, json!({}), None),
         };
     }
+    if route == "/open" && *request.method() == tiny_http::Method::Post {
+        let code = if open_request(&mut request).is_ok() { 200 } else { 400 };
+        return reply(request, code, json!({}), None);
+    }
     if *request.method() != tiny_http::Method::Get {
         return reply(request, 405, json!({}), None);
     }
@@ -1216,8 +1379,8 @@ mod tests {
     fn order(q: &str, results: Value) -> Vec<String> {
         let weights = json!({ "google cse": 2.0, "duckduckgo": 1.5, "duckduckgo web": 1.5, "yandex": 0.8, "bing": 0.5 });
         let results = results.as_array().unwrap();
-        let want = facts::wants(q);
-        let texts: Vec<String> = results.iter().map(|r| best_text(want.as_ref(), &search_terms(q), &[], r)).collect();
+        let want = agree::wants(q);
+        let texts: Vec<String> = results.iter().map(|r| preview(want.as_ref(), &search_terms(q), &[], r, None)).collect();
         let mut scored: Vec<(f64, String)> =
             rank(q, &weights, results, &texts, &[]).into_iter().zip(results).map(|(s, r)| (s, text(&r["title"]))).collect();
         scored.sort_by(|a, b| b.0.total_cmp(&a.0));
@@ -1272,22 +1435,32 @@ mod tests {
         let found = json!({ "content": "A long text about something else that no one searched for at all, really.",
             "texts": ["Majora's Mask was released on April 27, 2000.", "A long text about something else that no one searched for at all, really."] });
         let q = "when did majora's mask first come out";
-        let want = facts::wants(q);
-        assert_eq!(best_text(want.as_ref(), &search_terms(q), &[], &found), "Majora's Mask was released on April 27, 2000.");
-        assert_eq!(best_text(want.as_ref(), &search_terms(q), &[], &json!({})), "");
+        let want = agree::wants(q);
+        let shown = |found: &Value, page| preview(want.as_ref(), &search_terms(q), &["April 27, 2000".into()], found, page);
+        assert_eq!(shown(&found, None), "Majora's Mask was released on April 27, 2000.");
+        assert_eq!(shown(&json!({}), None), "");
+        let page = "Games and more\nIt sold well.\nMajora's Mask first came out in Japan on April 27, 2000. It got good reviews.\n";
+        assert_eq!(shown(&json!({ "content": "Majora's Mask is a game" }), Some(page)), "Majora's Mask first came out in Japan on April 27, 2000.");
     }
 
     #[test]
     fn right_meaning() {
         let page = |name: &str| format!("https://en.wikipedia.org/wiki/{name}");
         let fact = |name: &str, answer: &str, exact| facts::Fact {
-            answer: answer.into(), url: page(name), proof: vec![answer.into()], sure: true, exact,
+            answer: answer.into(), url: page(name), proof: vec![answer.into()], sure: true, exact, quote: String::new(), settled: false,
         };
         let weights = json!({ "google cse": 2.0, "yandex": 0.8, "mwmbl": 0.7 });
         let answers = |q: &str, known: &[facts::Fact], results: Value| -> Vec<String> {
             let results = results.as_array().unwrap();
-            let texts: Vec<String> = results.iter().map(|r| text(&r["content"])).collect();
-            let found = answer(known, facts::wants(q).as_ref(), &search_terms(q), &weights, results, &texts);
+            let sources: Vec<agree::Source> = results
+                .iter()
+                .map(|r| {
+                    let url = r["url"].as_str().unwrap();
+                    let (title, texts) = (r["title"].as_str().unwrap(), vec![r["content"].as_str().unwrap()]);
+                    agree::Source { host: Url::parse(url).unwrap().host_str().unwrap().into(), url, title, texts, low: false, high: false, place: 0 }
+                })
+                .collect();
+            let found = answer(known, &agree::wants(q).unwrap(), &search_terms(q), &weights, results, &sources);
             found.into_iter().map(|f| f.answer).collect()
         };
         let monads = [fact("Monad_(Gnosticism)", "The supreme being.", false), fact("Monad_(functional_programming)", "A way to structure computations.", false)];
@@ -1305,6 +1478,45 @@ mod tests {
         let game_fact = facts::Fact { proof: vec!["December 11, 2013".into(), "Dec 11, 2013".into()], ..rusts[1].clone() };
         assert_eq!(answers("when did rust come out", &[rusts[0].clone(), game_fact], game), ["December 11, 2013"]);
         assert_eq!(answers("when did rust come out", &rusts, json!([])), ["June 16, 2010", "December 11, 2013"]);
+        let zelda = [
+            facts::Fact { proof: vec!["April 27, 2000".into()], ..fact("Majora", "April 27, 2000", true) },
+            facts::Fact { proof: vec!["February 13, 2015".into()], ..fact("Majora_3D", "February 13, 2015", false) },
+        ];
+        let pages = json!([
+            { "title": "The Legend of Zelda: Majora's Mask", "url": page("Majora"), "engines": ["mwmbl"], "positions": [1],
+                "content": "Majora's Mask was released in Japan on April 27, 2000. The remake Majora's Mask 3D was released on February 13, 2015." },
+            { "title": "The Legend of Zelda: Majora's Mask 3D", "url": page("Majora_3D"), "engines": ["mwmbl"], "positions": [2],
+                "content": "Majora's Mask 3D was first released on February 13, 2015." },
+        ]);
+        assert_eq!(answers("when did majora's mask first come out", &zelda, pages), ["April 27, 2000"]);
+    }
+
+    #[test]
+    fn offers_link_to_the_store() {
+        let item = |id: u32| format!(r#"<li class="br-item x" data-offerId="{id}" data-m=""><a class="br-titlelink" href="https://www.bing.com/ck/a?!&amp;&amp;p=1"><span title="Card {id}"></span></a></li>"#);
+        let data = r#"{\u0022PageUrl\u0022:\u0022https://shop.test/a?x=1\u0026y=2\u0022,\u0022GlobalOfferId\u0022:\u00221\u0022}
+            {\u0022PageUrl\u0022:\u0022https://shop.test/lost\u0022} {\u0022PageUrl\u0022:\u0022javascript:alert(1)\u0022,\u0022GlobalOfferId\u0022:\u00222\u0022}"#;
+        let offers = bing_offers("gpu & fan", &format!("{}{}{data}", item(1), item(2)));
+        let urls: Vec<&str> = offers.iter().map(|o| o["url"].as_str().unwrap()).collect();
+        assert_eq!(urls, ["https://shop.test/a?x=1&y=2", &format!("https://www.bing.com/shop/productdetails?goid=2&q={}", encode("gpu & fan"))]);
+        assert!(bing_offers("x", "").is_empty());
+    }
+
+    #[test]
+    fn answer_comes_first() {
+        let page = |host: &str, title: &str, content: &str, place: u32| json!({ "title": title, "content": content, "url": format!("https://{host}/"),
+            "engines": ["google cse"], "positions": [place] });
+        let body = json!({ "q": "when was the fax machine invented", "weights": {}, "results": [
+            page("hp.test", "When was the Fax Machine Invented?", "The first recognizable version of the telephone fax was invented in 1964 by Xerox.", 1),
+            page("a.test", "Fax history", "The fax machine was invented in 1843 by Alexander Bain.", 2),
+            page("b.test", "Old machines", "Alexander Bain invented the fax machine in 1843, before the telephone.", 3),
+            page("c.test", "Fax", "In 1843 the first fax machine was invented.", 4),
+        ] });
+        let ranked = rank_body(body.to_string().as_bytes()).ok().unwrap();
+        assert!(ranked["answers"][0]["answer"].as_str().unwrap().starts_with("1843: "), "{ranked}");
+        let scores: Vec<f64> = ranked["scores"].as_array().unwrap().iter().map(|s| s.as_f64().unwrap()).collect();
+        assert!(scores[1..].iter().any(|s| *s > scores[0]));
+        assert!(ranked["bold"].as_array().unwrap().contains(&json!("1843")));
     }
 
     #[test]

@@ -12,7 +12,7 @@ compositor_blur = false
 concave_edge_corners = false
 start = ["workspaces"]
 center = ["cava", "clock"]
-end = ["weather", "hdr", "group:temps", "media", "group:apps", "group:net", "group:controls", "group:power"]
+end = ["weather", "hdr", "group:temps", "media", "group:apps", "keyboard", "group:net", "group:controls", "group:power"]
 
 [[bar.default.capsule_group]]
 id = "temps"
@@ -91,4 +91,18 @@ tooltip = "WARP is off. Click to turn on"
 left = "exec /home/chrome/.local/bin/warp-toggle"
 
 [widget.tray]
-hidden = ["zero-trust-client"]
+hidden = ["zero-trust-client", "Fcitx"]
+
+# EN, JP or DE. Click or Alt+Space goes to the next one.
+[widget.keyboard]
+type = "keyboard_layout"
+show_glyph = false
+
+[widget.keyboard.actions]
+left = "exec /home/chrome/.local/bin/kb-next"
+
+[shell.keyboard_layout.custom_labels]
+"Keyboard - English (US)" = "EN"
+"English (US)" = "EN"
+"Mozc" = "JP"
+"Keyboard - German" = "DE"

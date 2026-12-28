@@ -31,20 +31,6 @@
 
   # Configure network connections interactively with nmcli or nmtui.
   networking.networkmanager.enable = true;
-  services.dnsmasq = {
-    enable = true;
-    resolveLocalQueries = false;
-    settings = {
-      interface = "enp4s0";
-      except-interface = "lo";
-      bind-dynamic = true;
-      no-resolv = true;
-      strict-order = true;
-      server = [ "192.168.50.2" "1.1.1.1" ];
-    };
-  };
-  networking.firewall.interfaces."enp4s0".allowedTCPPorts = [ 53 ];
-  networking.firewall.interfaces."enp4s0".allowedUDPPorts = [ 53 ];
 
   # Set your time zone.
   time.timeZone = "America/New_York";
@@ -60,6 +46,44 @@
   #   keyMap = "us";
   #   useXkbConfig = true; # use xkb.options in tty.
   # };
+
+  # Alt+Space in the umbriel config runs kb-next: US, Japanese, German. The keys of fcitx5 stay off, they only work
+  # inside a text box and Neovim needs Ctrl+Space. https://nixos.org/manual/nixos/stable/#module-services-input-methods-fcitx
+  i18n.inputMethod = {
+    enable = true;
+    type = "fcitx5";
+    fcitx5 = {
+      waylandFrontend = true;
+      ignoreUserConfig = true;
+      addons = [ pkgs.fcitx5-mozc ];
+      settings.globalOptions = {
+        Hotkey = {
+          TriggerKeys = "";
+          AltTriggerKeys = "";
+          EnumerateGroupForwardKeys = "";
+          EnumerateGroupBackwardKeys = "";
+          TogglePreedit = "";
+        };
+        Behavior.ShareInputState = "All";
+        "Behavior/DisabledAddons"."0" = "clipboard";
+      };
+      settings.inputMethod = {
+        GroupOrder."0" = "Default";
+        "Groups/0" = {
+          Name = "Default";
+          "Default Layout" = "us";
+          DefaultIM = "mozc";
+        };
+        "Groups/0/Items/0".Name = "keyboard-us";
+        "Groups/0/Items/1".Name = "mozc";
+        "Groups/0/Items/2".Name = "keyboard-de";
+      };
+      settings.addons.classicui.globalSection = {
+        Font = "Noto Sans CJK JP 13";
+        Theme = "default-dark";
+      };
+    };
+  };
 
   # Enable the X11 windowing system.
   # services.xserver.enable = true;
@@ -189,7 +213,7 @@
 
   systemd.services.greetd.serviceConfig.Type = lib.mkForce "simple";
 
-  fileSystems = lib.genAttrs [ "/home/chrome/.cache" "/home/chrome/.config" "/home/chrome/.local/state" "/home/chrome/.local/share/fonts" "/home/chrome/.local/share/icons" "/home/chrome/.local/share/applications" "/home/chrome/.local/share/qalculate" "/home/chrome/.local/share/nvim" "/home/chrome/.local/share/wall-sites-steam" "/home/chrome/.local/share/Steam/steamapps/common/wallpaper_engine" "/home/chrome/.npm" "/home/chrome/.cargo" "/home/chrome/Applications" "/home/chrome/Calibre Library" "/home/chrome/Codebases" "/home/chrome/Desktop" "/home/chrome/Documents" "/home/chrome/Downloads" "/home/chrome/Music" "/home/chrome/Pictures" "/home/chrome/Projects" "/home/chrome/Videos" "/home/chrome/nix-brain" "/home/chrome/second-brain" ] (p: {
+  fileSystems = lib.genAttrs [ "/home/chrome/.cache" "/home/chrome/.config" "/home/chrome/.local/state" "/home/chrome/.local/share/fonts" "/home/chrome/.local/share/icons" "/home/chrome/.local/share/applications" "/home/chrome/.local/share/qalculate" "/home/chrome/Applications" "/home/chrome/Calibre Library" "/home/chrome/Codebases" "/home/chrome/Desktop" "/home/chrome/Documents" "/home/chrome/Downloads" "/home/chrome/Music" "/home/chrome/Pictures" "/home/chrome/Projects" "/home/chrome/Videos" "/home/chrome/nix-brain" "/home/chrome/second-brain" ] (p: {
     device = "/ssd" + lib.removePrefix "/home" p;
     fsType = "none";
     options = [ "bind" ];
@@ -330,11 +354,6 @@
 
   programs.starship.enable = true;
   programs.nix-ld.enable = true;
-  programs.ssh.extraConfig = ''
-    Host pos
-      HostName 192.168.50.2
-      User pos
-  '';
   programs.appimage = {
     enable = true;
     binfmt = true;

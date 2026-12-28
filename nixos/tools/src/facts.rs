@@ -2,6 +2,7 @@ use std::{
     collections::{BTreeMap, HashMap, HashSet, VecDeque},
     io::Read,
     sync::{Arc, Mutex, OnceLock},
+    thread,
     time::{Duration, Instant},
 };
 
@@ -11,13 +12,16 @@ use serde_json::Value;
 const UA: &str = "searxng-engines/0.1 (self-hosted SearXNG)";
 const WIKIPEDIA: &str = "https://en.wikipedia.org/w/api.php";
 const WIKIDATA: &str = "https://www.wikidata.org/w/api.php";
+// Free and without a key, 20 calls in 10 seconds: https://www.tvmaze.com/api
+const TVMAZE: &str = "https://api.tvmaze.com";
+pub const TVMAZE_PAGES: &str = "https://www.tvmaze.com/";
 const MAX_BODY: u64 = 8 << 20;
 const KEEP: Duration = Duration::from_secs(24 * 3600);
 const KEPT: usize = 256;
 // https://www.mediawiki.org/wiki/Wikimedia_APIs/Rate_limits: 10 requests a minute without contact details.
 const PER_MINUTE: usize = 9;
 const PASSAGE: usize = 320;
-const MONTHS: [&str; 12] = [
+pub(crate) const MONTHS: [&str; 12] = [
     "January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November",
     "December",
 ];
@@ -29,6 +33,7 @@ pub enum Kind {
     Number,
     Name,
     Meaning,
+    Text,
 }
 
 #[derive(Debug)]
@@ -36,6 +41,16 @@ pub struct Ask {
     pub kind: Kind,
     pub entity: String,
     props: &'static [&'static str],
+}
+
+impl Ask {
+    pub fn counted(&self) -> Option<&'static str> {
+        match self.props {
+            ["P2437"] => Some("season"),
+            ["P1113"] => Some("episode"),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -46,6 +61,10 @@ pub struct Fact {
     pub sure: bool,
     // The title is the searched name itself, so "rust" can be both the language and the game.
     pub exact: bool,
+    // The words of the site itself, when the answer comes from one.
+    pub quote: String,
+    // From a list that is kept up to date, so no count of the sites can beat it.
+    pub settled: bool,
 }
 
 pub struct Page {
@@ -58,6 +77,12 @@ pub struct Page {
 pub struct Lookup {
     pub pages: Vec<Page>,
     pub facts: Vec<Fact>,
+}
+
+macro_rules! so_far {
+    () => {
+        "(?: (?:have|has|had|are|is|were|was|got|run)(?: (?:there|out|available|aired|made|released|come out|been (?:made|released|aired)))?)?(?: (?:so far|right now|now|currently|yet|already|today|in total|total))*$"
+    };
 }
 
 type Pattern = (&'static str, Kind, &'static [&'static str]);
@@ -104,8 +129,12 @@ const PATTERNS: &[Pattern] = &[
     (r"^(?:what is the )?population of (?P<e>.+)$", Kind::Number, &["P1082"]),
     (r"^how many people (?:live|are) in (?P<e>.+)$", Kind::Number, &["P1082"]),
     (r"^(?P<e>.+?) population$", Kind::Number, &["P1082"]),
-    (r"^how many episodes (?:are (?:there )?in|does|of|in) (?P<e>.+?)(?: have)?$", Kind::Number, &["P1113"]),
-    (r"^how many seasons (?:are (?:there )?in|does|of|in) (?P<e>.+?)(?: have)?$", Kind::Number, &["P2437"]),
+    (concat!(r"^(?:how many|(?:the )?number of) episodes (?:(?:are|is|were)(?: there| out| released)? (?:in|of|for)|does|did|do|has|have|is|of|in|for) (?P<e>.+?)", so_far!()), Kind::Number, &["P1113"]),
+    (concat!(r"^how many (?P<e>.+?) episodes", so_far!()), Kind::Number, &["P1113"]),
+    (r"^(?P<e>.+?) (?:how many|number of) episodes$", Kind::Number, &["P1113"]),
+    (concat!(r"^(?:how many|(?:the )?number of) seasons (?:(?:are|is|were)(?: there| out| released)? (?:in|of|for)|does|did|do|has|have|is|of|in|for) (?P<e>.+?)", so_far!()), Kind::Number, &["P2437"]),
+    (concat!(r"^how many (?P<e>.+?) seasons", so_far!()), Kind::Number, &["P2437"]),
+    (r"^(?P<e>.+?) (?:how many|number of) seasons$", Kind::Number, &["P2437"]),
     (r"^(?:what is )?(?:the )?(?:latest|newest|current)(?: stable)? version of (?P<e>.+)$", Kind::Name, &["P348"]),
     (r"^(?:latest|newest|current) (?P<e>.+?) version$", Kind::Name, &["P348"]),
     (r"^(?P<e>.+?) (?:latest|newest|current) version$", Kind::Name, &["P348"]),
@@ -135,36 +164,6 @@ pub fn ask(q: &str) -> Option<Ask> {
     })
 }
 
-// What sort of value a question wants, also for questions that have no pattern above.
-pub struct Want {
-    pub kind: Kind,
-    count: Option<Regex>,
-    price: bool,
-    first: bool,
-}
-
-pub fn wants(q: &str) -> Option<Want> {
-    let q = q.trim().to_lowercase();
-    let thing = q.strip_prefix("how many ").and_then(|r| r.split_whitespace().next()).map(regex::escape);
-    let count = thing.and_then(|t| Regex::new(&format!(r"(?i)\b(\d[\d,]*)\s+(?:[a-z]+\s+){{0,2}}{t}")).ok());
-    let price = q.starts_with("how much ") && !q.contains(" weigh");
-    let first = ["first", "original", "release", "come out", "came out"].iter().any(|w| q.contains(w));
-    asked_kind(&q).map(|kind| Want { kind, count, price, first })
-}
-
-fn asked_kind(q: &str) -> Option<Kind> {
-    if let Some(ask) = ask(q) {
-        return Some(ask.kind);
-    }
-    if ["when ", "what year ", "what date ", "what day "].iter().any(|w| q.starts_with(w)) {
-        return Some(Kind::Date);
-    }
-    ["how many ", "how much ", "how tall ", "how high ", "how long ", "how far ", "how fast ", "how deep ", "how heavy ", "how hot ", "how cold "]
-        .iter()
-        .any(|w| q.starts_with(w))
-        .then_some(Kind::Number)
-}
-
 struct Budget {
     sent: VecDeque<Instant>,
     closed_until: Option<Instant>,
@@ -183,15 +182,33 @@ impl Budget {
     }
 }
 
-fn get(url: &str, params: &[(&str, &str)]) -> Option<Value> {
-    static AGENT: OnceLock<ureq::Agent> = OnceLock::new();
+fn budget() -> &'static Mutex<Budget> {
     static BUDGET: Mutex<Budget> = Mutex::new(Budget { sent: VecDeque::new(), closed_until: None });
-    if !BUDGET.lock().unwrap().take(Instant::now()) {
+    &BUDGET
+}
+
+// Wikipedia pages count towards the same limit as its lookups, which come first.
+pub fn may_ask() -> bool {
+    let mut budget = budget().lock().unwrap();
+    budget.sent.len() + 3 < PER_MINUTE && budget.take(Instant::now())
+}
+
+fn agent() -> &'static ureq::Agent {
+    static AGENT: OnceLock<ureq::Agent> = OnceLock::new();
+    AGENT.get_or_init(|| ureq::AgentBuilder::new().timeout(Duration::from_millis(1500)).user_agent(UA).build())
+}
+
+fn json(response: ureq::Response) -> Option<Value> {
+    let mut raw = Vec::new();
+    response.into_reader().take(MAX_BODY).read_to_end(&mut raw).ok()?;
+    serde_json::from_slice(&raw).ok()
+}
+
+fn get(url: &str, params: &[(&str, &str)]) -> Option<Value> {
+    if !budget().lock().unwrap().take(Instant::now()) {
         return None;
     }
-    let agent =
-        AGENT.get_or_init(|| ureq::AgentBuilder::new().timeout(Duration::from_millis(1500)).user_agent(UA).build());
-    let mut request = agent.get(url).query("format", "json").query("formatversion", "2");
+    let mut request = agent().get(url).query("format", "json").query("formatversion", "2");
     for (key, value) in params {
         request = request.query(key, value);
     }
@@ -199,7 +216,7 @@ fn get(url: &str, params: &[(&str, &str)]) -> Option<Value> {
         Ok(response) => response,
         Err(ureq::Error::Status(code, response)) => {
             let wait = response.header("retry-after").and_then(|s| s.parse().ok()).unwrap_or(60).clamp(5, 3600);
-            BUDGET.lock().unwrap().closed_until = Some(Instant::now() + Duration::from_secs(wait));
+            budget().lock().unwrap().closed_until = Some(Instant::now() + Duration::from_secs(wait));
             eprintln!("facts: status {code}, waiting {wait} s");
             return None;
         }
@@ -208,9 +225,7 @@ fn get(url: &str, params: &[(&str, &str)]) -> Option<Value> {
             return None;
         }
     };
-    let mut raw = Vec::new();
-    response.into_reader().take(MAX_BODY).read_to_end(&mut raw).ok()?;
-    serde_json::from_slice(&raw).ok()
+    json(response)
 }
 
 fn plain(text: &str) -> Vec<String> {
@@ -243,6 +258,11 @@ fn same(title: &str, entity: &str) -> bool {
     plain(bare) == plain(entity)
 }
 
+// "The Legend of Zelda: Majora's Mask" is asked for as "majora's mask".
+fn subtitled(title: &str, entity: &str) -> bool {
+    title.split_once(": ").is_some_and(|(_, name)| same(name, entity))
+}
+
 pub fn article(title: &str) -> String {
     let mut url = String::from("https://en.wikipedia.org/wiki/");
     for b in title.replace(' ', "_").bytes() {
@@ -257,7 +277,10 @@ pub fn article(title: &str) -> String {
 }
 
 pub fn sentences(text: &str) -> Vec<&str> {
-    const SHORT: [&str; 14] = ["mr", "mrs", "dr", "st", "vs", "no", "inc", "jr", "sr", "co", "ltd", "approx", "e.g", "i.e"];
+    const SHORT: [&str; 22] = [
+        "mr", "mrs", "dr", "st", "vs", "no", "inc", "jr", "sr", "co", "ltd", "approx", "e.g", "i.e", "jan", "feb", "apr", "aug",
+        "sept", "oct", "nov", "dec",
+    ];
     let mut out = Vec::new();
     let mut from = 0;
     for (at, c) in text.char_indices() {
@@ -330,10 +353,10 @@ fn claims(data: &Value, prop: &str) -> Vec<Claim> {
 }
 
 #[derive(Clone, Copy, PartialEq, PartialOrd, Debug)]
-struct Day {
-    year: i32,
-    month: u32,
-    day: u32,
+pub(crate) struct Day {
+    pub year: i32,
+    pub month: u32,
+    pub day: u32,
 }
 
 impl Day {
@@ -352,7 +375,7 @@ impl Day {
         })
     }
 
-    fn show(&self) -> String {
+    pub fn show(&self) -> String {
         let year = if self.year < 0 { format!("{} BC", -self.year) } else { self.year.to_string() };
         match (self.month, self.day) {
             (0, _) => year,
@@ -361,7 +384,7 @@ impl Day {
         }
     }
 
-    fn spellings(&self) -> Vec<String> {
+    pub fn spellings(&self) -> Vec<String> {
         if self.month == 0 || self.day == 0 {
             return vec![self.show()];
         }
@@ -376,7 +399,7 @@ impl Day {
         ]
     }
 
-    fn today() -> Day {
+    pub fn today() -> Day {
         let mut out = unsafe { std::mem::zeroed::<libc::tm>() };
         unsafe {
             let now = libc::time(std::ptr::null_mut());
@@ -515,7 +538,7 @@ fn fact(ask: &Ask, prop: &str, mut found: Vec<Claim>, names: &HashMap<String, St
             list.truncate(4);
             (!list.is_empty()).then(|| (list.join(", "), list))
         }
-        Kind::Meaning => None,
+        Kind::Meaning | Kind::Text => None,
     }
 }
 
@@ -553,9 +576,12 @@ fn fetch(ask: &Ask, score: &impl Fn(&str) -> f64) -> Option<Lookup> {
     if hits.iter().any(|(_, _, named, _)| *named) {
         hits.retain(|(_, _, named, _)| *named);
     }
+    let meaning = ask.kind == Kind::Meaning;
+    if !meaning && !hits.iter().any(|(_, _, _, same)| *same) {
+        hits.iter_mut().for_each(|(title, _, _, same)| *same = subtitled(title, &ask.entity));
+    }
     hits.sort_by_key(|(_, _, _, same)| !same);
     hits.truncate(5);
-    let meaning = ask.kind == Kind::Meaning;
 
     let opening = |page: &Value| Some(sentences(page["extract"].as_str()?.lines().next()?).first()?.to_string());
     let mut out = Lookup::default();
@@ -569,7 +595,7 @@ fn fetch(ask: &Ask, score: &impl Fn(&str) -> f64) -> Option<Lookup> {
     if meaning {
         out.facts.extend(hits.iter().filter(|(_, _, _, same)| *same).filter_map(|(title, page, _, _)| {
             let answer = opening(page)?;
-            Some(Fact { proof: vec![answer.clone()], answer, url: article(title), sure: true, exact: false })
+            Some(Fact { proof: vec![answer.clone()], answer, url: article(title), sure: true, exact: false, quote: String::new(), settled: false })
         }));
         return Some(out);
     }
@@ -593,10 +619,95 @@ fn fetch(ask: &Ask, score: &impl Fn(&str) -> f64) -> Option<Lookup> {
     for ((title, _, named, same), prop, found) in found {
         if let Some((answer, proof)) = fact(ask, prop, found, &names) {
             let answer = format!("{answer} ({title})");
-            out.facts.push(Fact { answer, url: article(title), proof, sure: *named, exact: *same });
+            out.facts.push(Fact { answer, url: article(title), proof, sure: *named, exact: *same, quote: String::new(), settled: false });
         }
     }
     Some(out)
+}
+
+fn tv(path: &str, params: &[(&str, &str)]) -> Option<Value> {
+    let request = params.iter().fold(agent().get(&format!("{TVMAZE}{path}")), |r, (key, value)| r.query(key, value));
+    json(request.call().map_err(|e| eprintln!("tvmaze: {}", e.kind())).ok()?)
+}
+
+fn aired(value: &Value) -> Option<Day> {
+    let mut parts = value.as_str()?.splitn(3, '-').map(str::parse::<u32>);
+    let mut next = || parts.next()?.ok();
+    let (year, month, day) = (next()?, next()?, next()?);
+    ((1..=12).contains(&month) && (1..=31).contains(&day)).then_some(Day { year: year as i32, month, day })
+}
+
+// "Dan Da Dan" is listed as "Dandadan", and "The Office" is asked for as "office".
+fn bare(name: &str) -> String {
+    let words = plain(name);
+    let skip = usize::from(words.len() > 1 && ["the", "a", "an"].contains(&words[0].as_str()));
+    words[skip..].concat()
+}
+
+fn seasons(show: &Value, thing: &str, several: bool, today: Day) -> Option<(Page, Fact)> {
+    let name = show["name"].as_str()?;
+    let name = match show["premiered"].as_str().and_then(|p| p.get(..4)) {
+        Some(year) if several => format!("{name}, {year}"),
+        _ => name.to_string(),
+    };
+    let url = show["url"].as_str().filter(|u| u.starts_with(TVMAZE_PAGES))?.to_string();
+    let fact = |answer: String, proof, settled| {
+        let page = Page { title: format!("{name} - TVmaze"), url: url.clone(), passage: answer.clone() };
+        (page, Fact { quote: answer.clone(), answer, url: url.clone(), proof, sure: true, exact: true, settled })
+    };
+    let out = |d: &Day| *d <= today;
+    let list = |key: &str| show["_embedded"][key].as_array().map(Vec::as_slice).unwrap_or_default();
+    let verb = |n: usize| if n == 1 { "is" } else { "are" };
+    let plural = |n: usize| if n == 1 { "" } else { "s" };
+    let count = |n: usize| format!("{} {thing}{}", grouped(n as f64), plural(n));
+    let spelled = |n: usize| ["one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten"].get(n.wrapping_sub(1));
+    if thing == "episode" {
+        let n = list("episodes").iter().filter_map(|e| aired(&e["airdate"])).filter(out).count();
+        let answer = format!("{} {} out ({name}).", count(n), verb(n));
+        return (n > 0).then(|| fact(answer, vec![count(n)], false));
+    }
+    let all: Vec<(u64, Option<Day>)> =
+        list("seasons").iter().filter_map(|s| Some((s["number"].as_u64().filter(|n| *n > 0)?, aired(&s["premiereDate"])))).collect();
+    // Some long shows are listed by year, which nobody calls a season.
+    if all.is_empty() || all.iter().any(|(number, _)| *number > 1900) {
+        return None;
+    }
+    let dated = || all.iter().filter_map(|(number, day)| Some((*number, (*day)?)));
+    let n = dated().filter(|(_, day)| out(day)).count();
+    let mut answer = if n == 0 { format!("No season is out yet ({name}).") } else { format!("{} {} out ({name}).", count(n), verb(n)) };
+    if let Some((number, day)) = dated().rfind(|(_, day)| out(day)) {
+        answer += &format!(" Season {number} came out on {}.", day.show());
+    }
+    if let Some((number, day)) = dated().find(|(_, day)| !out(day)) {
+        answer += &format!(" Season {number} comes out on {}.", day.show());
+    } else if show["status"] == "Ended" {
+        answer += " The show has ended.";
+    }
+    let mut proof = vec![count(n)];
+    proof.extend(spelled(n).map(|word| format!("{word} season{}", plural(n))));
+    proof.push(format!("season {n}"));
+    Some(fact(answer, proof, true))
+}
+
+// None when the list could not be asked, which is not the same as a show it does not have.
+fn shows(thing: &str, entity: &str) -> Option<Vec<(Page, Fact)>> {
+    let found = tv("/search/shows", &[("q", entity)])?;
+    let weight = |s: &Value| s["weight"].as_i64().unwrap_or(0);
+    let named = |s: &&Value| s["name"].as_str().is_some_and(|n| bare(n) == bare(entity));
+    let mut hits: Vec<&Value> = found.as_array()?.iter().map(|h| &h["show"]).filter(named).collect();
+    hits.sort_by_key(|s| -weight(s));
+    let best = hits.first().map_or(0, |s| weight(s));
+    // Two shows with one name, such as both of The Office, are both shown when both are well known.
+    hits.retain(|s| best - weight(s) <= 5);
+    hits.truncate(2);
+    let mut facts = Vec::new();
+    for hit in &hits {
+        let show = tv(&format!("/shows/{}", hit["id"].as_u64()?), &[("embed[]", "seasons"), ("embed[]", "episodes")])?;
+        facts.extend(seasons(&show, thing, hits.len() > 1, Day::today()));
+    }
+    let all = facts.len() == hits.len();
+    facts.iter_mut().for_each(|(_, f)| f.settled &= all);
+    Some(facts)
 }
 
 type Cache = Mutex<HashMap<String, (Instant, Arc<Lookup>)>>;
@@ -615,135 +726,32 @@ pub fn lookup(q: &str, score: impl Fn(&str) -> f64) -> Option<Arc<Lookup>> {
     if let Some(found) = known(q) {
         return Some(found);
     }
-    let found = Arc::new(fetch(&ask(q)?, &score)?);
+    let ask = ask(q)?;
+    let (found, listed) = thread::scope(|s| {
+        let listed = ask.counted().map(|thing| s.spawn(|| shows(thing, &ask.entity)));
+        (fetch(&ask, &score), listed.map(|job| job.join().unwrap_or_default()))
+    });
+    let failed = matches!(listed, Some(None));
+    let listed = listed.flatten().unwrap_or_default();
+    if found.is_none() && listed.is_empty() {
+        return None;
+    }
+    let mut found = found.unwrap_or_default();
+    if !listed.is_empty() {
+        let (pages, facts): (Vec<_>, _) = listed.into_iter().unzip();
+        found.pages.splice(0..0, pages);
+        found.facts = facts;
+    }
+    let found = Arc::new(found);
+    // Without the list the answer is worth asking for again after a minute.
+    let at = if failed { Instant::now().checked_sub(KEEP - Duration::from_secs(60)) } else { None }.unwrap_or_else(Instant::now);
     let mut cache = cache().lock().unwrap();
     cache.retain(|_, (at, _)| at.elapsed() < KEEP);
     if cache.len() >= KEPT {
         cache.clear();
     }
-    cache.insert(q.to_string(), (Instant::now(), Arc::clone(&found)));
+    cache.insert(q.to_string(), (at, Arc::clone(&found)));
     Some(found)
-}
-
-pub struct Source<'a> {
-    pub host: String,
-    pub url: &'a str,
-    pub text: &'a str,
-    pub low: bool,
-}
-
-fn values(want: &Want, text: &str) -> Vec<String> {
-    if !matches!(want.kind, Kind::Date | Kind::Number) {
-        return Vec::new();
-    }
-    static DATE: OnceLock<Regex> = OnceLock::new();
-    static NUMBER: OnceLock<Regex> = OnceLock::new();
-    let text = posted().replace(text, "");
-    if want.kind == Kind::Date {
-        let date = DATE.get_or_init(|| {
-            re(r"(?i)\b(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.? (\d{1,2})(?:st|nd|rd|th)?,? (\d{4})\b|\b(\d{1,2}) (jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?,? (\d{4})\b")
-        });
-        return date
-            .captures_iter(&text)
-            .map(|c| {
-                let part = |a: usize, b: usize| c.get(a).or(c.get(b)).map_or("", |m| m.as_str()).to_lowercase();
-                format!("{} {} {}", part(1, 5), part(2, 4).trim_start_matches('0'), part(3, 6))
-            })
-            .collect();
-    }
-    if want.price {
-        static PRICE: OnceLock<Regex> = OnceLock::new();
-        let price = PRICE.get_or_init(|| re(r"[$€£]\s?\d[\d,]*(?:\.\d+)?"));
-        return price.find_iter(&text).map(|m| m.as_str().replace([',', ' '], "")).collect();
-    }
-    if let Some(count) = &want.count {
-        return count.captures_iter(&text).map(|c| c[1].replace(',', "")).collect();
-    }
-    let number = NUMBER.get_or_init(|| {
-        re(r"(?i)(\$?\d[\d,]*(?:\.\d+)?)[ -]?(feet|foot|ft|met(?:er|re)s?|km/h|km|kilomet(?:er|re)s?|miles?|mph|kg|pounds?|lbs?|tons?|years?|days?|hours?|minutes?|seconds?|million|billion|trillion|percent|%|°[CF]|degrees|dollars)")
-    });
-    number
-        .captures_iter(&text)
-        .map(|c| {
-            let unit = c[2].to_lowercase();
-            let unit = match unit.as_str() {
-                "foot" | "ft" => "feet",
-                "meter" | "metre" | "metres" => "meters",
-                "%" => "percent",
-                other => other.trim_end_matches('s'),
-            };
-            format!("{} {}", c[1].replace(',', ""), unit.trim_end_matches('s'))
-        })
-        .collect()
-}
-
-pub fn gives(want: &Want, text: &str) -> bool {
-    !values(want, text).is_empty()
-}
-
-// With no fact on Wikidata, a value counts as the answer only when several sites give the same one.
-pub fn agreed(want: &Want, sources: &[Source], score: impl Fn(&str) -> f64) -> Option<Fact> {
-    // Prices differ by shop and year, so sites that agree prove nothing.
-    if want.price {
-        return None;
-    }
-    let need = match want.kind {
-        Kind::Date => 2,
-        Kind::Number => 3,
-        _ => return None,
-    };
-    let mut hosts: HashMap<String, HashSet<&str>> = HashMap::new();
-    for source in sources {
-        for value in values(want, source.text) {
-            hosts.entry(value).or_default().insert(&source.host);
-        }
-    }
-    let mut counts: Vec<(usize, &String)> = hosts.iter().map(|(v, h)| (h.len(), v)).collect();
-    counts.sort_by(|a, b| b.cmp(a));
-    let (count, value) = *counts.first()?;
-    if count < need {
-        return None;
-    }
-    let value = if want.kind == Kind::Date && want.first {
-        // Regions get their own dates, and the first of them is when it came out.
-        let known = counts.iter().filter(|(n, _)| *n >= need && n * 2 >= count).filter_map(|(_, v)| Some((day(v)?, *v)));
-        known.min_by(|a, b| a.0.partial_cmp(&b.0).unwrap())?.1
-    } else if counts.get(1).is_some_and(|(next, _)| next * 3 > count * 2) {
-        return None;
-    } else {
-        value
-    };
-    let mut best: Option<(f64, Fact)> = None;
-    for source in sources {
-        let text = posted().replace(source.text, "");
-        for line in sentences(&text).into_iter().filter(|s| s.chars().count() <= PASSAGE && values(want, s).contains(value)) {
-            let points = score(line) - if source.low { 1.0 } else { 0.0 } - line.len() as f64 / 2000.0;
-            if best.as_ref().is_none_or(|(most, _)| points > *most) {
-                let answer = format!("{}.", line.trim_matches(['.', '…', ' ']));
-                best = Some((points, Fact { answer, url: source.url.to_string(), proof: spelled(value), sure: true, exact: false }));
-            }
-        }
-    }
-    best.map(|(_, fact)| fact)
-}
-
-fn day(value: &str) -> Option<Day> {
-    let [month, day, year] = value.split(' ').collect::<Vec<_>>()[..] else { return None };
-    let month = MONTHS.iter().position(|m| m[..3].eq_ignore_ascii_case(month))? as u32 + 1;
-    Some(Day { year: year.parse().ok()?, month, day: day.parse().ok()? })
-}
-
-fn spelled(value: &str) -> Vec<String> {
-    match day(value) {
-        Some(day) => day.spellings(),
-        None => value.split(' ').next().and_then(|n| n.parse().ok()).map(|n| vec![grouped(n)]).unwrap_or_default(),
-    }
-}
-
-// Google puts the day a page was posted in front of its text: "Feb 27, 2023 ...".
-fn posted() -> &'static Regex {
-    static POSTED: OnceLock<Regex> = OnceLock::new();
-    POSTED.get_or_init(|| re(r"^\s*[A-Z][a-z]{2} \d{1,2}, \d{4} (?:\.\.\.|…|·)\s*"))
 }
 
 #[cfg(test)]
@@ -763,6 +771,13 @@ mod tests {
             ("what's the capital of france", Kind::Name, "france"),
             ("how old is keanu reeves", Kind::Age, "keanu reeves"),
             ("latest version of rust", Kind::Name, "rust"),
+            ("how many seasons of dan da dan are out?", Kind::Number, "dan da dan"),
+            ("how many seasons does The Bear have so far", Kind::Number, "bear"),
+            ("how many seasons are there of one piece", Kind::Number, "one piece"),
+            ("how many stranger things seasons are there", Kind::Number, "stranger things"),
+            ("severance how many seasons", Kind::Number, "severance"),
+            ("how many episodes of inside out", Kind::Number, "inside out"),
+            ("how many episodes does chernobyl have", Kind::Number, "chernobyl"),
             ("what is a monad", Kind::Meaning, "monad"),
         ] {
             let ask = ask(q).unwrap_or_else(|| panic!("{q}"));
@@ -771,11 +786,6 @@ mod tests {
         assert!(ask("rust borrow checker error e0502").is_none());
         assert!(ask("how much does a ps5 cost").is_none());
         assert!(ask("").is_none());
-        let bones = wants("how many bones are in the human body").unwrap();
-        assert_eq!(values(&bones, "The adult body has 206 bones and 32 teeth."), ["206"]);
-        assert!(wants("nixos searx settings").is_none());
-        let cost = wants("how much does a ps5 cost").unwrap();
-        assert_eq!(values(&cost, "It costs $1,099.99 and weighs 9 kg."), ["$1099.99"]);
     }
 
     fn date(time: &str, precision: u64, place: &str) -> Value {
@@ -794,6 +804,40 @@ mod tests {
         let (answer, proof) = fact(&ask, "P577", claims(&data, "P577"), &names).unwrap();
         assert_eq!(answer, "April 27, 2000 in Japan, October 26, 2000 in North America");
         assert!(proof.contains(&"Apr 27, 2000".to_string()));
+    }
+
+    #[test]
+    fn counts_seasons() {
+        let today = Day { year: 2026, month: 12, day: 28 };
+        let show = |seasons: Value| {
+            json!({ "name": "Dandadan", "premiered": "2024-10-03", "status": "Running", "url": "https://www.tvmaze.com/shows/73023/dandadan",
+                "_embedded": { "seasons": seasons, "episodes": [{ "airdate": "2024-10-03" }, { "airdate": "2027-07-01" }, { "airdate": "" }] } })
+        };
+        let two = json!([{ "number": 1, "premiereDate": "2024-10-03" }, { "number": 2, "premiereDate": "2025-07-03" }, { "number": 3, "premiereDate": null }]);
+        let read = |show: &Value, thing| seasons(show, thing, false, today).map(|(_, f)| f.answer);
+        assert_eq!(read(&show(two.clone()), "season").unwrap(), "2 seasons are out (Dandadan). Season 2 came out on July 3, 2025.");
+        assert_eq!(read(&show(two.clone()), "episode").unwrap(), "1 episode is out (Dandadan).");
+        assert_eq!(seasons(&show(two.clone()), "season", true, today).unwrap().1.answer.split('.').next(), Some("2 seasons are out (Dandadan, 2024)"));
+        let soon = json!([{ "number": 1, "premiereDate": "2026-12-28" }, { "number": 2, "premiereDate": "2027-07-01" }]);
+        assert_eq!(read(&show(soon), "season").unwrap(), "1 season is out (Dandadan). Season 1 came out on December 28, 2026. Season 2 comes out on July 1, 2027.");
+        assert_eq!(read(&show(json!([{ "number": 1, "premiereDate": "2027-01-22" }])), "season").unwrap(), "No season is out yet (Dandadan). Season 1 comes out on January 22, 2027.");
+        assert!(read(&show(json!([{ "number": 1999, "premiereDate": "1999-10-20" }])), "season").is_none());
+        for odd in [json!([]), json!("x"), json!([{ "number": -1, "premiereDate": "2024-10-03" }]), json!([{ "number": "1" }])] {
+            assert!(read(&show(odd), "season").is_none());
+        }
+        assert_eq!(read(&show(json!([{ "number": 1, "premiereDate": "2024-99-99" }])), "season").unwrap(), "No season is out yet (Dandadan).");
+        let mut elsewhere = show(two);
+        elsewhere["url"] = json!("https://www.tvmaze.com.evil.example/");
+        assert!(read(&elsewhere, "season").is_none());
+        assert_eq!((bare("Dan Da Dan"), bare("The Office")), (bare("Dandadan"), bare("office")));
+        assert_ne!(bare("The One Piece"), bare("One Piece Fan Letter"));
+    }
+
+    #[test]
+    fn name_after_a_colon() {
+        assert!(subtitled("The Legend of Zelda: Majora's Mask", "majora's mask"));
+        assert!(!subtitled("The Legend of Zelda: Majora's Mask 3D", "majora's mask"));
+        assert!(!subtitled("Majora's Mask", "majora's mask") && !subtitled("Zelda: ", "majora's mask"));
     }
 
     #[test]
@@ -839,20 +883,5 @@ mod tests {
         budget.closed_until = Some(start + Duration::from_secs(200));
         assert!(!budget.take(start + Duration::from_secs(190)));
         assert!(budget.take(start + Duration::from_secs(201)));
-    }
-
-    #[test]
-    fn sites_must_agree() {
-        let source = |host: &str, text: &'static str| Source { host: host.into(), url: "https://x.test/", text, low: false };
-        let agreed = |want: &Want, sources: &[Source]| agreed(want, sources, |s| f64::from(s.contains("opened")));
-        let want = wants("when did the thing open").unwrap();
-        let one = [source("a", "Opened May 5, 1999 in Ohio.")];
-        assert!(agreed(&want, &one).is_none());
-        let two = [source("a", "Feb 27, 2023 ... It opened May 5, 1999 in Ohio."), source("b", "Open since 5 May 1999."), source("c", "Feb 27, 2023 ... Hi")];
-        assert_eq!(agreed(&want, &two).unwrap().answer, "It opened May 5, 1999 in Ohio.");
-        let split = [source("a", "May 5, 1999"), source("b", "May 5, 1999"), source("c", "May 6, 1999"), source("d", "May 6, 1999")];
-        assert!(agreed(&want, &split).is_none());
-        let want = wants("when did the game first come out").unwrap();
-        assert_eq!(agreed(&want, &split).unwrap().answer, "May 5, 1999.");
     }
 }

@@ -1,4 +1,6 @@
+pub mod agree;
 pub mod facts;
+pub mod pages;
 
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::time::{Duration, Instant};

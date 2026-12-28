@@ -1,0 +1,7 @@
+#!/usr/bin/env bash
+case $(fcitx5-remote -n) in
+  keyboard-us) next=mozc ;;
+  mozc) next=keyboard-de ;;
+  *) next=keyboard-us ;;
+esac
+exec fcitx5-remote -s "$next"

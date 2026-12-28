@@ -1,14 +1,26 @@
 --- a/searx/results.py
 +++ b/searx/results.py
-@@ -68,6 +68,7 @@
+@@ -68,6 +68,9 @@
          self.suggestions = set()
          self.answers = AnswerSet()
          self.corrections = set()
 +        self.texts: dict[int, list[str]] = defaultdict(list)
++        self.bold: list[str] = []
++        self.on_extend: t.Callable[[str, list[str]], None] = lambda _engine, _urls: None
  
          self.engine_data: dict[str, dict[str, str]] = defaultdict(dict)
          self._closed: bool = False
-@@ -170,6 +171,7 @@
+@@ -150,6 +153,9 @@
+             histogram_observe(main_count, "engine", eng.name, "result", "count")
+             if not self.paging and eng.paging:
+                 self.paging = True
++            with self._lock:
++                urls = [str(r.url) for r in self.main_results_map.values() if r.url and engine_name in r.engines]
++            self.on_extend(engine_name, urls)
+ 
+     def _merge_infobox(self, new_infobox: LegacyResult):
+         add_infobox = True
+@@ -170,6 +176,7 @@
          with self._lock:
  
              merged = self.main_results_map.get(result_hash)
@@ -41,7 +53,40 @@
  from searx.metrics import initialize as initialize_metrics, counter_inc
  from searx.network import initialize as initialize_network, check_network_configuration
  from searx.results import ResultContainer
-@@ -207,5 +212,46 @@
+@@ -152,13 +157,22 @@
+ 
+         for th in threading.enumerate():  # pylint: disable=invalid-name
+             if th.name == search_id:
+-                remaining_time = max(0.0, self.actual_timeout - (default_timer() - self.start_time))
+-                th.join(remaining_time)
++                # One engine that never answers must not hold up the ones that did.
++                while th.is_alive():
++                    enough = self._opens_pages() and len(self.result_container.main_results_map) >= 20
++                    limit = min(self.actual_timeout, 1.2) if enough else self.actual_timeout
++                    remaining_time = limit - (default_timer() - self.start_time)
++                    if remaining_time <= 0:
++                        break
++                    th.join(min(remaining_time, 0.05))
+                 if th.is_alive():
+                     th._timeout = True
+                     self.result_container.add_unresponsive_engine(th._engine_name, 'timeout')
+                     PROCESSORS[th._engine_name].logger.error('engine timeout')
+ 
++    def _opens_pages(self) -> bool:
++        return bool({"general", "it"}.intersection(self.search_query.categories))
++
+     def search_standard(self):
+         """
+         Update self.result_container, self.actual_timeout
+@@ -188,6 +202,7 @@
+         super().__init__(search_query)
+         self.user_plugins = user_plugins
+         self.result_container.on_result = self._on_result
++        self.result_container.on_extend = self._on_extend
+         # pylint: disable=line-too-long
+         # get the "real" request to use it outside the Flask context.
+         # see
+@@ -207,5 +222,63 @@
  
          searx.plugins.STORAGE.post_search(self.request, self)
          self.result_container.close()
@@ -50,6 +95,23 @@
  
          return self.result_container
 +
++    def _ask(self, route: str, body, timeout: float):
++        url = os.environ["SEARXNG_RANK_URL"].removesuffix("/rank") + route
++        request = urllib.request.Request(url, json.dumps(body).encode(), {"Content-Type": "application/json"})
++        with urllib.request.urlopen(request, timeout=timeout) as response:
++            return json.load(response)
++
++    def _on_extend(self, engine_name: str, urls: list[str]):
++        # Pages of the quick engines are loaded while the slow engines are still busy.
++        engine = searx.engines.engines[engine_name]
++        useful = "general" in engine.categories and getattr(engine, "weight", 1) >= 0.8
++        if not urls or not useful or not self._opens_pages() or "SEARXNG_RANK_URL" not in os.environ:
++            return
++        try:
++            self._ask("/open", urls[:5], 0.2)
++        except (OSError, ValueError) as e:
++            logger.warning("pages not opened early: %s", e)
++
 +    def _rank(self):
 +        url = os.environ.get("SEARXNG_RANK_URL")
 +        results = self.result_container.get_ordered_results()
@@ -57,6 +119,7 @@
 +            return
 +        body = {
 +            "q": self.search_query.query,
++            "open": self._opens_pages(),
 +            "weights": {name: getattr(engine, "weight", 1) for name, engine in searx.engines.engines.items()},
 +            "results": [
 +                {
@@ -72,12 +135,11 @@
 +            ],
 +        }
 +        try:
-+            request = urllib.request.Request(url, json.dumps(body).encode(), {"Content-Type": "application/json"})
-+            with urllib.request.urlopen(request, timeout=1) as response:
-+                ranked = json.load(response)
++            ranked = self._ask("/rank", body, 2)
 +            for result, score, text in zip(results, ranked["scores"], ranked["texts"], strict=True):
 +                result.score = score
 +                result.content = text
++            self.result_container.bold = ranked["bold"]
 +            if self.search_query.pageno == 1:
 +                for found in ranked["answers"]:
 +                    self.result_container.answers.add(Answer(answer=found["answer"], url=found["url"]))
@@ -88,3 +150,25 @@
 +        self.result_container._main_results_sorted = sorted(  # pylint: disable=protected-access
 +            (result for result in results if result.score > 0), key=lambda result: result.score, reverse=True
 +        )
+--- a/searx/webapp.py
++++ b/searx/webapp.py
+@@ -715,6 +715,7 @@
+     previous_result = None
+ 
+     results = result_container.get_ordered_results()
++    bold = ' '.join([search_query.query, *result_container.bold])
+ 
+     if search_query.redirect_to_first_result and results:
+         return redirect(results[0]['url'], 302)
+@@ -722,9 +723,9 @@
+     for result in results:
+         if output_format == 'html':
+             if 'content' in result and result['content']:
+-                result['content'] = highlight_content(escape(result['content'][:1024]), search_query.query)
++                result['content'] = highlight_content(escape(result['content'][:1024]), bold)
+             if 'title' in result and result['title']:
+-                result['title'] = highlight_content(escape(result['title'] or ''), search_query.query)
++                result['title'] = highlight_content(escape(result['title'] or ''), bold)
+ 
+         # set result['open_group'] = True when the template changes from the previous result
+         # set result['close_group'] = True when the template changes on the next result

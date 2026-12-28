@@ -136,7 +136,8 @@ fn spread(found: &[Found]) -> Vec<Hsl> {
             .copied()
             .filter(|c| c.count as f64 >= share * 0.02 && c.chroma > 0.3 && c.l < 0.45 && (c.h <= 0.045 || c.h >= 0.97))
             .collect();
-        if !deep.is_empty() && index == 0 {
+        let orange = first.chroma > 0.3 && (0.045..0.5).contains(&first.h);
+        if !deep.is_empty() && index == 0 && !orange {
             let first = first_max(&deep, |c| c.chroma);
             mains.push((first.h, first.s, first.l.max(0.45)));
         } else {
@@ -209,4 +210,26 @@ fn main() {
         std::process::exit(1);
     }
     run_quiet("pkill", &["-USR2", "-x", ".ghostty-wrappe"]);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn found(count: u64, r: f64, g: f64, b: f64) -> Found {
+        let (h, l, s) = rgb_to_hls(r / 255.0, g / 255.0, b / 255.0);
+        Found { count, h, l, s, chroma: (r.max(g).max(b) - r.min(g).min(b)) / 255.0 }
+    }
+
+    #[test]
+    fn orange_wallpaper_keeps_its_orange() {
+        let main = spread(&[found(159, 166.0, 84.0, 40.0), found(28, 169.0, 18.0, 10.0)])[0];
+        assert!(main.0 > 0.045 && main.0 < 0.07);
+    }
+
+    #[test]
+    fn dull_wallpaper_still_takes_its_red() {
+        let main = spread(&[found(159, 40.0, 11.0, 19.0), found(28, 110.0, 6.0, 15.0)])[0];
+        assert!(main.0 >= 0.97 && main.1 > 0.8);
+    }
 }

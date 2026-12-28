@@ -189,6 +189,7 @@ numlock_toggle = true
 "Mod+Alt+Return" = { action = "spawn ghostty --class=com.mitchellh.ghostty.float --window-padding-x=12 --window-padding-y=12 --window-padding-balance=true", repeat = false }
 "Mod+S" = { action = "spawn noctalia msg panel-toggle launcher", repeat = false }
 "Mod+Alt+E" = { action = "spawn noctalia msg panel-toggle chrome/eq:panel", repeat = false }
+"Alt+Space" = { action = "spawn /home/chrome/.local/bin/kb-next", repeat = false }
 "Mod+N" = { action = "spawn obsidian", repeat = false }
 "Mod+Q" = { action = "window-close", repeat = false }
 "Mod+Escape" = "session-quit"
