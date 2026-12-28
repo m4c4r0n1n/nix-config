@@ -1,9 +1,11 @@
 use std::{env, fs, process::Command, thread, time::Duration};
 use tools::expand;
 
-const FREQS: [&str; 10] = ["60", "170", "310", "600", "1k", "3k", "6k", "12k", "14k", "16k"];
+const HZ: [f64; 10] = [60.0, 170.0, 310.0, 600.0, 1000.0, 3000.0, 6000.0, 12000.0, 14000.0, 16000.0];
+const Q: f64 = 1.41;
 
-const DEVICES: [(&str, &str); 2] = [("arctis", "eq_arctis"), ("arena9", "eq_arena9")];
+const ARENA: &str = "eq_arena9";
+const DEVICES: [(&str, &str); 2] = [("arctis", "eq_arctis"), ("arena9", ARENA)];
 
 const PRESETS: [(&str, [f64; 10]); 21] = [
     ("flat", [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]),
@@ -29,25 +31,92 @@ const PRESETS: [(&str, [f64; 10]); 21] = [
     ("smooth", [1.0, 1.5, 0.5, 0.0, -1.0, -3.5, -4.5, -3.0, -3.0, -3.0]),
 ];
 
-const ARENA_PRESETS: [(&str, [f64; 10]); 14] = [
-    ("flat", [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]),
-    ("club", [6.0, 4.0, 0.0, -1.0, 0.0, 1.0, 2.0, 2.0, 1.0, 0.0]),
-    ("dance", [7.0, 5.0, 1.0, -1.0, -1.0, 0.0, 2.0, 3.0, 2.0, 1.0]),
-    ("fullbass", [8.0, 6.0, 3.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]),
-    ("techno", [7.0, 5.0, 0.0, -2.0, -1.0, 1.0, 3.0, 3.0, 2.0, 2.0]),
-    ("party", [7.0, 5.0, 0.0, 0.0, 0.0, 0.0, 1.0, 3.0, 3.0, 2.0]),
-    ("rock", [5.0, 3.0, -1.0, -2.0, -1.0, 2.0, 3.0, 3.0, 2.0, 2.0]),
-    ("pop", [3.0, 3.0, 1.0, 0.0, 1.0, 2.0, 2.0, 1.5, 1.0, 0.5]),
-    ("movies", [2.0, 0.5, -2.0, -1.0, 0.5, 2.5, 2.0, 1.0, 0.5, 0.0]),
-    ("anime", [4.0, 2.0, -1.0, 0.0, 1.0, 2.5, 1.0, 1.5, 1.0, 0.5]),
-    ("gaming", [4.0, 2.0, -1.0, -1.0, 0.0, 2.5, 3.0, 1.5, 1.0, 0.0]),
-    ("vocal", [-2.0, -1.0, 0.0, 1.0, 2.0, 3.0, 2.0, 0.0, 0.0, 0.0]),
-    ("classical", [2.0, 1.0, 0.0, 0.0, 0.0, 0.0, -1.0, -1.0, -1.5, -2.0]),
-    ("smooth", [1.0, 1.5, 0.5, 0.0, -1.0, -3.5, -4.5, -3.0, -3.0, -3.0]),
+// SteelSeries GG's own Sonar presets (Hz, dB), all with GG's width of 0.707. Numbers from
+// https://github.com/loteran/Arctis-Sound-Manager/tree/main/src/arctis_sound_manager/gui/presets
+const GG_Q: f64 = 0.707;
+const GG_PRESETS: [(&str, &[(f64, f64)]); 18] = [
+    ("flat", &[]),
+    ("deepbass", &[(60.0, 6.0), (150.0, 3.0), (350.0, -2.5), (11000.0, 3.0)]),
+    ("punchy", &[(60.0, 5.0), (350.0, -2.5), (11000.0, 5.0)]),
+    ("bright", &[(350.0, -2.5), (5000.0, 3.0), (11000.0, 5.0)]),
+    ("edm", &[(55.0, 2.0), (100.0, 3.0), (200.0, -1.0), (2200.0, 2.5)]),
+    ("trap", &[(80.0, 4.1), (200.0, 2.0), (6710.0, 1.5)]),
+    ("hiphop", &[(45.0, 2.5), (150.0, 2.8)]),
+    ("pop", &[(102.0, 2.0), (1500.0, 1.0), (4000.0, 2.2)]),
+    ("rock", &[(120.0, 2.0), (1800.0, 1.0), (4130.0, 2.0)]),
+    ("metal", &[(118.5, 2.5), (1500.0, 1.5), (4000.0, 2.5)]),
+    ("kpop", &[(100.0, 2.5), (2460.0, 2.0), (6210.0, 1.5)]),
+    ("synthwave", &[(100.0, 2.8), (5000.0, 3.0)]),
+    ("lofi", &[(100.0, 2.0), (1330.0, -1.0), (7500.0, 1.0)]),
+    ("reggae", &[(110.0, 2.5), (2500.0, 1.5)]),
+    ("afrobeats", &[(150.0, 2.0), (2500.0, 1.5)]),
+    ("jazz", &[(110.0, 1.6), (6500.0, -1.0)]),
+    ("classical", &[(80.0, 1.5), (150.0, 1.5), (4570.0, 1.6)]),
+    ("immersion", &[(80.0, 4.0), (150.0, 2.0), (500.0, -2.5), (6000.0, 3.0), (12000.0, 4.0)]),
 ];
 
-fn presets_for(device: &str) -> &'static [(&'static str, [f64; 10])] {
-    if device == "arena9" { &ARENA_PRESETS } else { &PRESETS }
+type Band = (f64, f64, f64);
+
+// These two start with a low shelf in GG. The first two bands here draw the same curve.
+const GG_SHELVES: [(&str, &[Band]); 2] = [
+    ("clearvocals", &[(38.0, -1.9, 0.402), (126.0, -1.0, 0.981), (350.0, -2.5, GG_Q), (1000.0, 4.0, GG_Q), (3000.0, 4.0, GG_Q)]),
+    ("dialogs", &[(33.0, -2.6, 0.817), (76.0, -1.9, 0.948), (600.0, 3.0, GG_Q), (2000.0, 4.0, GG_Q), (8000.0, 3.0, GG_Q)]),
+];
+
+#[derive(Clone, Debug, PartialEq)]
+struct Curve {
+    gains: Vec<f64>,
+    hz: Vec<f64>,
+    q: Vec<f64>,
+}
+
+impl Curve {
+    fn plain(gains: Vec<f64>) -> Self {
+        Curve { gains, hz: HZ.to_vec(), q: vec![Q; 10] }
+    }
+
+    // Each point takes over the slider closest to it, the others stay where they are at 0 dB.
+    fn from_points(points: &[Band]) -> Self {
+        let mut curve = Curve::plain(vec![0.0; 10]);
+        let mut next = 0;
+        for (done, (hz, gain, q)) in points.iter().enumerate() {
+            let last = 10 - (points.len() - done);
+            let far = |i: &usize| (HZ[*i] / hz).ln().abs();
+            let slot = (next..=last).min_by(|a, b| far(a).total_cmp(&far(b))).unwrap_or(next);
+            (curve.hz[slot], curve.gains[slot], curve.q[slot]) = (*hz, *gain, *q);
+            next = slot + 1;
+        }
+        curve
+    }
+
+    fn parse(gains: &str, hz: Option<&str>, q: Option<&str>) -> Option<Self> {
+        let numbers = |text: &str| -> Vec<f64> { text.split_whitespace().filter_map(|v| v.parse().ok()).collect() };
+        let bands = |text: Option<&str>, low: f64, high: f64| text.map(numbers).filter(|v| v.len() == 10 && v.iter().all(|x| (low..=high).contains(x)));
+        let gains = numbers(gains);
+        if gains.len() != 10 {
+            return None;
+        }
+        let mut curve = Curve::plain(gains);
+        if let (Some(hz), Some(q)) = (bands(hz, 20.0, 20000.0), bands(q, 0.1, 10.0)) {
+            (curve.hz, curve.q) = (hz, q);
+        }
+        Some(curve)
+    }
+
+    fn text(&self, between: &str) -> String {
+        let gains: Vec<String> = self.gains.iter().map(|g| format!("{g:.1}")).collect();
+        let plain = |v: &[f64]| v.iter().map(f64::to_string).collect::<Vec<_>>().join(" ");
+        [gains.join(" "), plain(&self.hz), plain(&self.q)].join(between)
+    }
+}
+
+fn presets_for(device: &str) -> Vec<(&'static str, Curve)> {
+    if device != "arena9" {
+        return PRESETS.iter().map(|(n, g)| (*n, Curve::plain(g.to_vec()))).collect();
+    }
+    let peaks = GG_PRESETS.iter().map(|(n, p)| (*n, p.iter().map(|(hz, gain)| (*hz, *gain, GG_Q)).collect::<Vec<_>>()));
+    let shelves = GG_SHELVES.iter().map(|(n, p)| (*n, p.to_vec()));
+    peaks.chain(shelves).map(|(n, p)| (n, Curve::from_points(&p))).collect()
 }
 
 fn usage() -> ! {
@@ -110,15 +179,15 @@ fn read_gains(node: &str) -> Option<Vec<f64>> {
     Some(gains)
 }
 
-fn apply(node: &str, gains: &[f64]) -> bool {
+// On the Arena 9 a slider changes its own band and nothing else. The headset is turned down by its highest slider.
+fn preamp(node: &str, gains: &[f64]) -> f64 {
+    if node == ARENA { 0.0 } else { -gains.iter().cloned().fold(0.0, f64::max) }
+}
+
+fn set(node: &str, params: &str) -> bool {
     let Some(id) = node_id(node) else {
         return false;
     };
-    let peak = gains.iter().cloned().fold(0.0_f64, f64::max);
-    let mut params = format!("\"pre:Gain\" {:.1}", -peak);
-    for (i, g) in gains.iter().enumerate() {
-        params += &format!(" \"b{i}:Gain\" {g:.1}");
-    }
     Command::new("pw-cli")
         .args(["set-param", &id.to_string(), "Props", &format!("{{ params = [ {params} ] }}")])
         .output()
@@ -126,29 +195,35 @@ fn apply(node: &str, gains: &[f64]) -> bool {
         .unwrap_or(false)
 }
 
-fn save(device: &str, label: &str, gains: &[f64]) {
+fn apply(node: &str, curve: &Curve) -> bool {
+    let mut params = format!("\"pre:Gain\" {:.1}", preamp(node, &curve.gains));
+    for i in 0..10 {
+        params += &format!(" \"b{i}:Freq\" {:.1} \"b{i}:Q\" {:.3} \"b{i}:Gain\" {:.1}", curve.hz[i], curve.q[i], curve.gains[i]);
+    }
+    set(node, &params)
+}
+
+fn save(device: &str, label: &str, curve: &Curve) {
     let path = state_file(device);
     if let Some(dir) = std::path::Path::new(&path).parent() {
         let _ = fs::create_dir_all(dir);
     }
-    let text: Vec<String> = gains.iter().map(|g| format!("{g:.1}")).collect();
-    let _ = fs::write(path, format!("{label}\n{}\n", text.join(" ")));
+    let _ = fs::write(path, format!("{label}\n{}\n", curve.text("\n")));
 }
 
-fn load(device: &str) -> Option<(String, Vec<f64>)> {
+fn load(device: &str) -> Option<(String, Curve)> {
     let text = fs::read_to_string(state_file(device)).ok()?;
     let mut lines = text.lines();
     let label = lines.next()?.to_string();
-    let gains: Vec<f64> = lines.next()?.split_whitespace().filter_map(|v| v.parse().ok()).collect();
-    (gains.len() == 10).then_some((label, gains))
+    Some((label, Curve::parse(lines.next()?, lines.next(), lines.next())?))
 }
 
 fn node_for(device: &str) -> &'static str {
     DEVICES.iter().find(|(d, _)| *d == device).map(|(_, n)| *n).unwrap_or_else(|| usage())
 }
 
-fn show(gains: &[f64]) -> String {
-    FREQS.iter().zip(gains).map(|(f, g)| format!("{f}:{g:+.1}")).collect::<Vec<_>>().join(" ")
+fn show(curve: &Curve) -> String {
+    curve.hz.iter().zip(&curve.gains).map(|(hz, g)| format!("{hz}:{g:+.1}")).collect::<Vec<_>>().join(" ")
 }
 
 const OUTPUTS: [(&str, &str); 2] = [
@@ -169,27 +244,24 @@ fn clean_name(name: &str) -> Option<String> {
     (!name.is_empty()).then_some(name)
 }
 
-fn parse_user(text: &str) -> Vec<(String, Vec<f64>)> {
+fn parse_user(text: &str) -> Vec<(String, Curve)> {
     text.lines()
         .filter_map(|line| {
-            let (name, gains) = line.split_once('\t')?;
-            let gains: Vec<f64> = gains.split_whitespace().filter_map(|v| v.parse().ok()).collect();
-            (gains.len() == 10).then(|| (name.to_string(), gains))
+            let mut parts = line.split('\t');
+            Some((parts.next()?.to_string(), Curve::parse(parts.next()?, parts.next(), parts.next())?))
         })
         .collect()
 }
 
-fn format_user(list: &[(String, Vec<f64>)]) -> String {
-    list.iter()
-        .map(|(name, gains)| format!("{name}\t{}\n", gains.iter().map(|g| format!("{g:.1}")).collect::<Vec<_>>().join(" ")))
-        .collect()
+fn format_user(list: &[(String, Curve)]) -> String {
+    list.iter().map(|(name, curve)| format!("{name}\t{}\n", curve.text("\t"))).collect()
 }
 
-fn user_presets(device: &str) -> Vec<(String, Vec<f64>)> {
+fn user_presets(device: &str) -> Vec<(String, Curve)> {
     parse_user(&fs::read_to_string(user_file(device)).unwrap_or_default())
 }
 
-fn write_user(device: &str, list: &[(String, Vec<f64>)]) {
+fn write_user(device: &str, list: &[(String, Curve)]) {
     let path = user_file(device);
     if let Some(dir) = std::path::Path::new(&path).parent() {
         let _ = fs::create_dir_all(dir);
@@ -315,20 +387,20 @@ fn main() {
         ["viz", device] => viz(device),
         ["status"] => {
             for (device, node) in DEVICES {
-                let label = load(device).map(|(l, _)| l).unwrap_or_else(|| "flat".into());
+                let (label, curve) = load(device).unwrap_or_else(|| ("flat".into(), Curve::plain(vec![0.0; 10])));
                 match read_gains(node) {
-                    Some(g) => println!("{device} ({label}): {}", show(&g)),
+                    Some(gains) => println!("{device} ({label}): {}", show(&Curve { gains, ..curve })),
                     None => println!("{device}: EQ not running"),
                 }
             }
         }
         ["restore"] => {
             for (device, node) in DEVICES {
-                let Some((_, gains)) = load(device) else {
+                let Some((_, curve)) = load(device) else {
                     continue;
                 };
                 for _ in 0..60 {
-                    if apply(node, &gains) {
+                    if apply(node, &curve) {
                         break;
                     }
                     thread::sleep(Duration::from_millis(500));
@@ -342,12 +414,16 @@ fn main() {
                 eprintln!("eq: give 10 gains between -24 and 24 dB");
                 std::process::exit(2);
             }
-            if !apply(node, &gains) {
+            let curve = match load(device) {
+                Some((_, now)) => Curve { gains, ..now },
+                None => Curve::plain(gains),
+            };
+            if !apply(node, &curve) {
                 eprintln!("eq: {device} EQ is not running");
                 std::process::exit(1);
             }
-            save(device, "custom", &gains);
-            println!("{device}: {}", show(&gains));
+            save(device, "custom", &curve);
+            println!("{device}: {}", show(&curve));
         }
         [device, "save", name @ ..] => {
             let node = node_for(device);
@@ -359,15 +435,20 @@ fn main() {
                 eprintln!("eq: {name} is a built-in preset, pick another name");
                 std::process::exit(2);
             }
-            let Some(gains) = read_gains(node).or_else(|| load(device).map(|(_, g)| g)) else {
+            let now = load(device).map(|(_, c)| c);
+            let live = read_gains(node).map(|gains| match &now {
+                Some(c) => Curve { gains, ..c.clone() },
+                None => Curve::plain(gains),
+            });
+            let Some(curve) = live.or(now) else {
                 eprintln!("eq: {device} EQ is not running");
                 std::process::exit(1);
             };
             let mut list = user_presets(device);
             list.retain(|(n, _)| *n != name);
-            list.push((name.clone(), gains.clone()));
+            list.push((name.clone(), curve.clone()));
             write_user(device, &list);
-            save(device, &name, &gains);
+            save(device, &name, &curve);
             println!("{device}: saved {name}");
         }
         [device, "delete", name @ ..] => {
@@ -386,18 +467,17 @@ fn main() {
         [device, preset @ ..] if !preset.is_empty() => {
             let node = node_for(device);
             let preset = preset.join(" ");
-            let builtin = presets_for(device).iter().find(|(n, _)| *n == preset).map(|(n, g)| (n.to_string(), g.to_vec()));
-            let Some((name, gains)) = builtin.or_else(|| user_presets(device).into_iter().find(|(n, _)| *n == preset)) else {
+            let builtin = presets_for(device).into_iter().find(|(n, _)| *n == preset).map(|(n, c)| (n.to_string(), c));
+            let Some((name, curve)) = builtin.or_else(|| user_presets(device).into_iter().find(|(n, _)| *n == preset)) else {
                 eprintln!("eq: unknown preset {preset}, see: eq presets {device}");
                 std::process::exit(2);
             };
-            let (name, gains) = (name.as_str(), gains.as_slice());
-            if !apply(node, gains) {
+            if !apply(node, &curve) {
                 eprintln!("eq: {device} EQ is not running");
                 std::process::exit(1);
             }
-            save(device, name, gains);
-            println!("{device} ({name}): {}", show(gains));
+            save(device, &name, &curve);
+            println!("{device} ({name}): {}", show(&curve));
         }
         _ => usage(),
     }
@@ -416,9 +496,15 @@ mod tests {
 
     #[test]
     fn user_presets_round_trip() {
-        let list = vec![("Late night".to_string(), vec![1.0, -2.5, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 3.0])];
-        assert_eq!(parse_user(&format_user(&list)), list);
+        let old = "Mine\t1.0 -2.5 0.0 0.0 0.0 0.0 0.0 0.0 0.0 3.0\n";
+        let mine = vec![("Mine".to_string(), Curve::plain(vec![1.0, -2.5, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 3.0]))];
+        assert_eq!(parse_user(old), mine);
+        assert_eq!(parse_user(&format_user(&mine)), mine);
+        let rock = vec![("My rock".to_string(), presets_for("arena9").into_iter().find(|(n, _)| *n == "rock").unwrap().1)];
+        assert_eq!(parse_user(&format_user(&rock)), rock);
         assert!(parse_user("bad line\nname\t1 2 3\n").is_empty());
+        let bad = parse_user("x\t0 0 0 0 0 0 0 0 0 0\t0 0 0 0 0 0 0 0 0 0\t1 1 1 1 1 1 1 1 1 1\n");
+        assert_eq!(bad[0].1.hz, HZ.to_vec());
     }
 
     #[test]
@@ -431,9 +517,51 @@ mod tests {
         assert!((bar_freq(top) / 1000.0).log2().abs() < 0.35, "top bar {top} at {} Hz", bar_freq(top));
     }
 
+    // The Audio EQ Cookbook peak and low shelf: https://www.w3.org/TR/audio-eq-cookbook/
+    fn db(freq: f64, hz: f64, gain: f64, q: f64, shelf: bool) -> f64 {
+        let turn = |f: f64| 2.0 * std::f64::consts::PI * f / 48000.0;
+        let (a, w0, w) = (10f64.powf(gain / 40.0), turn(hz), turn(freq));
+        let (alpha, c) = (w0.sin() / (2.0 * q), w0.cos());
+        let s = 2.0 * a.sqrt() * alpha;
+        let (top, bottom) = if shelf {
+            (
+                [a * (a + 1.0 - (a - 1.0) * c + s), 2.0 * a * (a - 1.0 - (a + 1.0) * c), a * (a + 1.0 - (a - 1.0) * c - s)],
+                [a + 1.0 + (a - 1.0) * c + s, -2.0 * (a - 1.0 + (a + 1.0) * c), a + 1.0 + (a - 1.0) * c - s],
+            )
+        } else {
+            ([1.0 + alpha * a, -2.0 * c, 1.0 - alpha * a], [1.0 + alpha / a, -2.0 * c, 1.0 - alpha / a])
+        };
+        let power = |k: [f64; 3]| (k[0] + k[1] * w.cos() + k[2] * (2.0 * w).cos()).powi(2) + (k[1] * w.sin() + k[2] * (2.0 * w).sin()).powi(2);
+        10.0 * (power(top) / power(bottom)).log10()
+    }
+
     #[test]
-    fn smooth_preset_cuts_harsh_band() {
-        let (_, g) = ARENA_PRESETS.iter().find(|(n, _)| *n == "smooth").unwrap();
-        assert!(g[5] < -2.0 && g[6] < -2.0);
+    fn arena_presets_match_gg() {
+        let list = presets_for("arena9");
+        for (name, curve) in &list {
+            assert!(curve.hz.windows(2).all(|w| w[0] < w[1]), "{name}: {:?}", curve.hz);
+        }
+        for (name, points) in GG_PRESETS {
+            let curve = &list.iter().find(|(n, _)| *n == name).unwrap().1;
+            let used: Vec<(f64, f64)> = (0..10).filter(|i| curve.gains[*i] != 0.0).map(|i| (curve.hz[i], curve.gains[i])).collect();
+            assert_eq!(used, points, "{name}");
+        }
+        let shelves = [("clearvocals", 200.0, -2.0), ("dialogs", 120.0, -3.0)];
+        for (name, hz, gain) in shelves {
+            let points = GG_SHELVES.iter().find(|(n, _)| *n == name).unwrap().1;
+            for i in 0..=100 {
+                let f = 30.0 * 533f64.powf(i as f64 / 100.0);
+                let ours: f64 = points[..2].iter().map(|(h, g, q)| db(f, *h, *g, *q, false)).sum();
+                assert!((ours - db(f, hz, gain, GG_Q, true)).abs() < 0.2, "{name} at {f:.0} Hz");
+            }
+        }
+    }
+
+    #[test]
+    fn the_song_is_not_turned_down() {
+        for (name, curve) in presets_for("arena9") {
+            assert_eq!(preamp(ARENA, &curve.gains), 0.0, "{name}");
+        }
+        assert_eq!(preamp("eq_arctis", &[7.2, 0.0, -3.0]), -7.2);
     }
 }

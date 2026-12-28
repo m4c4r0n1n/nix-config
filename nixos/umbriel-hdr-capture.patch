@@ -1,0 +1,76 @@
+diff --git a/umbrielfx/render/fx_renderer/fx_texture.c b/umbrielfx/render/fx_renderer/fx_texture.c
+index 504d14b6..8c71ca15 100644
+--- a/umbrielfx/render/fx_renderer/fx_texture.c
++++ b/umbrielfx/render/fx_renderer/fx_texture.c
+@@ -466,6 +466,13 @@ bool fx_framebuffer_copy(
+   return ok;
+ }
+ 
++// The blend target has moved on from this frame, so its SDR view can no longer be made.
++static bool sdr_capture_superseded(const struct fx_framebuffer* output_buffer) {
++  const struct fx_offscreen_buffers* output_buffers = output_buffer->output_buffers;
++  return output_buffers != NULL
++      && (!output_buffers->blend_valid || output_buffer->output_generation != output_buffers->blend_generation);
++}
++
+ static bool update_sdr_capture_buffer(struct fx_framebuffer* output_buffer) {
+   struct fx_offscreen_buffers* output_buffers = output_buffer->output_buffers;
+   struct fx_framebuffer* blend_buffer = output_buffer->blend_buffer;
+@@ -479,7 +486,7 @@ static bool update_sdr_capture_buffer(struct fx_framebuffer* output_buffer) {
+         && output_buffers->sdr_capture_buffer->drm_format == output_buffer->drm_format) {
+       return true;
+     }
+-    if (!output_buffers->blend_valid || output_buffer->output_generation != output_buffers->blend_generation) {
++    if (sdr_capture_superseded(output_buffer)) {
+       return false;
+     }
+     blend_buffer = output_buffers->blend_buffer;
+@@ -552,7 +559,15 @@ static struct wlr_texture* fx_texture_from_dmabuf(struct wlr_renderer* wlr_rende
+     return texture;
+   } else if (buffer->capture_sdr) {
+     if (!update_sdr_capture_buffer(buffer)) {
+-      return NULL;
++      if (!sdr_capture_superseded(buffer)) {
++        return NULL;
++      }
++      // Screencopy asks an idle swapchain buffer for its read format. Answer that, but keep the pixels blocked.
++      struct wlr_texture* texture = fx_texture_from_framebuffer(renderer, buffer, buffer->buffer);
++      if (texture != NULL) {
++        fx_get_texture(texture)->capture_blocked = true;
++      }
++      return texture;
+     }
+     texture_buffer =
+         buffer->output_buffers != NULL ? buffer->output_buffers->sdr_capture_buffer : buffer->sdr_capture_buffer;
+diff --git a/umbrielfx/tests/hdr_capture.c b/umbrielfx/tests/hdr_capture.c
+index da1e1663..4cdfd1f5 100644
+--- a/umbrielfx/tests/hdr_capture.c
++++ b/umbrielfx/tests/hdr_capture.c
+@@ -70,6 +70,27 @@ static bool test_hdr_capture(struct fixture* fixture, uint32_t format) {
+     }
+   }
+ 
++  // wlroots screencopy asks an idle swapchain buffer for its read format before the next frame is composed.
++  if (ok) {
++    struct wlr_texture* stale = wlr_texture_from_buffer(fixture->renderer, targets[0]);
++    ok = check(stale != NULL, "an older HDR frame still answers a format query");
++    if (stale != NULL) {
++      ok = check(wlr_texture_preferred_read_format(stale) != DRM_FORMAT_INVALID, "an older HDR frame has a read format");
++      uint8_t pixel[4] = {0};
++      const bool read = wlr_texture_read_pixels(
++          stale,
++          &(struct wlr_texture_read_pixels_options){
++              .data = pixel,
++              .format = DRM_FORMAT_ABGR8888,
++              .stride = sizeof(pixel),
++              .src_box = {.width = 1, .height = 1},
++          }
++      );
++      ok = check(!read, "an older HDR frame never hands out its pixels") && ok;
++      wlr_texture_destroy(stale);
++    }
++  }
++
+   wlr_color_transform_unref(transform);
+   for (size_t i = 0; i < sizeof(targets) / sizeof(targets[0]); i++) {
+     if (targets[i] != NULL) {

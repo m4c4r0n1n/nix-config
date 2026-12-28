@@ -40,6 +40,7 @@
 	luciole.nixosModules.default
 	({ ... }: {
 	 programs.umbriel.enable = true;
+	 programs.umbriel.package = umbriel.packages."x86_64-linux".default.overrideAttrs (o: { patches = (o.patches or [ ]) ++ [ ./umbriel-hdr-capture.patch ]; });
 	 programs.luciole.enable = true;
 	 xdg.portal.extraPortals = [ luciole.packages."x86_64-linux".default ];
          programs.noctalia.enable = true;

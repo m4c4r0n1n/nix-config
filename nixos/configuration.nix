@@ -338,6 +338,7 @@
     wf-recorder
     xclip
     yt-dlp
+    zenity
     (symlinkJoin {
       name = "quickshell";
       paths = [ quickshell ];

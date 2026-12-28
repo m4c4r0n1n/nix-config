@@ -1,7 +1,7 @@
 id = "chrome/eq"
 name = "Equalizer"
 version = "2.0.0"
-plugin_api = 43
+plugin_api = 57
 author = "chrome"
 license = "MIT"
 dependencies = []
@@ -15,5 +15,6 @@ entry = "panel.luau"
 width = 1060
 height = 548
 keyboard_focus = "exclusive"
+capture_keys = ["up", "down", "return"]
 placement = "floating"
 position = "center"

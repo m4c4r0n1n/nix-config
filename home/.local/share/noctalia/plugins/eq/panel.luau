@@ -1,7 +1,6 @@
 local FREQS = { 60, 170, 310, 600, 1000, 3000, 6000, 12000, 14000, 16000 }
-local FREQ_LABELS = { "60", "170", "310", "600", "1k", "3k", "6k", "12k", "14k", "16k" }
 local DEVICES = { { id = "arctis", label = "ARCTIS" }, { id = "arena9", label = "ARENA 9" } }
-local LABELS = { flat = "Flat", anime = "Anime", movies = "Movies", classical = "Classical", club = "Club", dance = "Dance", fullbass = "Full Bass", fullbasstreble = "Full Bass & Treble", fulltreble = "Full Treble", headphones = "Headphones", largehall = "Large Hall", live = "Live", party = "Party", pop = "Pop", reggae = "Reggae", rock = "Rock", ska = "Ska", soft = "Soft", softrock = "Soft Rock", techno = "Techno", gaming = "Gaming", vocal = "Vocal", smooth = "Smooth (harsh audio)" }
+local LABELS = { flat = "Flat", balanced = "Balanced", anime = "Anime", movies = "Movies", classical = "Classical", club = "Club", dance = "Dance", fullbass = "Full Bass", fullbasstreble = "Full Bass & Treble", fulltreble = "Full Treble", headphones = "Headphones", largehall = "Large Hall", live = "Live", party = "Party", pop = "Pop", reggae = "Reggae", rock = "Rock", ska = "Ska", soft = "Soft", softrock = "Soft Rock", techno = "Techno", gaming = "Gaming", vocal = "Vocal", smooth = "Smooth (harsh audio)", deepbass = "Deep Bass", punchy = "Punchy", bright = "Bright", edm = "EDM", trap = "Trap", hiphop = "Hip-Hop", metal = "Metal", kpop = "K-Pop", synthwave = "Synthwave", lofi = "Lo-fi Chill", afrobeats = "Afrobeats", jazz = "Jazz", clearvocals = "Clear Vocals", immersion = "Movie Immersion", dialogs = "Movie Clear Dialogs" }
 local LOCAL_EQ = noctalia.expandPath("~/.local/bin/eq")
 local EQ = if noctalia.fileExists(LOCAL_EQ) then LOCAL_EQ else "eq"
 local RUN = noctalia.getenv("XDG_RUNTIME_DIR") or "/tmp"
@@ -20,12 +19,15 @@ local SMOOTH_RADIUS = 9
 
 local device = 2
 local gains = { 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 }
+local hz = FREQS
+local width = {}
 local preset = "flat"
 local builtins = {}
 local saved = {}
 local levels = {}
 local nameText = ""
 local nameKey = 0
+local cursor = "b:flat"
 local isOpen = false
 
 local render
@@ -74,22 +76,42 @@ local function fmt(g)
   return string.format("%.1f", g)
 end
 
+local function hzLabel(f)
+  if f < 1000 then
+    return string.format("%.0f", f)
+  end
+  return (string.gsub(string.format("%.1f", f / 1000), "%.0$", "")) .. "k"
+end
+
+local function numbers(line)
+  local out = {}
+  for value in string.gmatch(line or "", "%S+") do
+    table.insert(out, tonumber(value) or 0)
+  end
+  return if #out == 10 then out else nil
+end
+
 local function loadState()
   local text = noctalia.readFile(noctalia.expandPath("~/.local/state/eq/" .. devId()))
   gains = { 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 }
+  hz, width = FREQS, {}
   preset = "flat"
   if not text then
     return
   end
   local lines = string.split(text, "\n")
   preset = lines[1] or "flat"
-  local i = 1
-  for value in string.gmatch(lines[2] or "", "%S+") do
-    if i <= 10 then
-      gains[i] = tonumber(value) or 0
-    end
-    i += 1
-  end
+  gains = numbers(lines[2]) or gains
+  hz = numbers(lines[3]) or FREQS
+  width = numbers(lines[4]) or {}
+end
+
+local function rowKey(name, mine)
+  return (if mine then "u:" else "b:") .. name
+end
+
+local function keepCursor()
+  cursor = rowKey(preset, table.find(saved, preset) ~= nil)
 end
 
 local function loadPresets(after)
@@ -105,6 +127,7 @@ local function loadPresets(after)
         table.insert(builtins, line)
       end
     end
+    keepCursor()
     if after then
       after()
     end
@@ -132,6 +155,11 @@ local function run(argv, after)
   end)
 end
 
+local function pick(name, mine)
+  cursor = rowKey(name, mine)
+  run({ EQ, devId(), name })
+end
+
 local function applyCustom()
   local argv = { EQ, devId(), "set" }
   for _, g in gains do
@@ -141,12 +169,11 @@ local function applyCustom()
   noctalia.runAsync(argv)
 end
 
-local function peakingDb(f, f0, g)
+local function peakingDb(f, f0, g, q)
   if g == 0 then
     return 0
   end
   local fs = 48000
-  local q = 1.41
   local a = 10 ^ (g / 40)
   local w0 = 2 * math.pi * f0 / fs
   local alpha = math.sin(w0) / (2 * q)
@@ -165,8 +192,8 @@ local function curve()
   for p = 0, CURVE_POINTS - 1 do
     local f = 25 * (18000 / 25) ^ (p / (CURVE_POINTS - 1))
     local db = 0
-    for i, f0 in FREQS do
-      db += peakingDb(f, f0, gains[i])
+    for i, f0 in hz do
+      db += peakingDb(f, f0, gains[i], width[i] or 1.41)
     end
     table.insert(values, db)
   end
@@ -208,14 +235,6 @@ local function curveArea()
   return ui.row({ gap = 4, align = "start", justify = "center", height = half * 2 }, cols)
 end
 
-local function peak()
-  local m = 0
-  for _, g in gains do
-    m = math.max(m, g)
-  end
-  return m
-end
-
 local function presetLabel(name)
   return LABELS[name] or name
 end
@@ -234,7 +253,7 @@ end
 local function bandRow(i)
   local g = gains[i]
   return ui.row({ gap = 10, align = "center", height = 30 }, {
-    label(FREQ_LABELS[i], { width = 34, color = FAINT }),
+    label(hzLabel(hz[i]), { width = 34, color = FAINT }),
     ui.slider({
       key = `band_{device}_{i}`,
       min = -18,
@@ -257,6 +276,7 @@ end
 
 local function presetRow(name, mine)
   local on = name == preset
+  local key = rowKey(name, mine)
   local children = {
     ui.box({ width = 2, height = 22, fill = if on then "primary" else "#00000000" }),
     label(presetLabel(name), { color = if on then TEXT else DIM, flexGrow = 1, maxLines = 1 }),
@@ -273,14 +293,26 @@ local function presetRow(name, mine)
     }, { label("×", { color = FAINT }) }))
   end
   return ui.row({
-    key = (if mine then "u:" else "b:") .. name,
+    key = key,
     gap = 10,
     align = "center",
     height = 26,
+    fill = if key == cursor then DIVIDER else "#00000000",
     onClick = function()
-      run({ EQ, devId(), name })
+      pick(name, mine)
     end,
   }, children)
+end
+
+local function saveName()
+  if nameText == "" then
+    return
+  end
+  run({ EQ, devId(), "save", nameText }, function()
+    nameText = ""
+    nameKey += 1
+    loadPresets()
+  end)
 end
 
 local function presetColumn()
@@ -299,7 +331,7 @@ local function presetColumn()
   table.insert(list, ui.box({ height = 10, width = 1 }))
   table.insert(list, ui.column({ gap = 2 }, mine))
   return ui.column({ width = 280, gap = 10, paddingH = 18, paddingV = 12 }, {
-    ui.scroll({ flexGrow = 1, gap = 2 }, list),
+    ui.scroll({ flexGrow = 1, gap = 2, revealKey = cursor }, list),
     label("SAVE AS", { color = FAINT, fontSize = 12 }),
     ui.row({ gap = 8, align = "center" }, {
       ui.input({
@@ -311,28 +343,12 @@ local function presetColumn()
         onChange = function(value)
           nameText = value or ""
         end,
-        onSubmit = function()
-          if nameText ~= "" then
-            run({ EQ, devId(), "save", nameText }, function()
-              nameText = ""
-              nameKey += 1
-              loadPresets()
-            end)
-          end
-        end,
+        onSubmit = saveName,
       }),
       ui.button({
         text = "Save",
         variant = "outline",
-        onClick = function()
-          if nameText ~= "" then
-            run({ EQ, devId(), "save", nameText }, function()
-              nameText = ""
-              nameKey += 1
-              loadPresets()
-            end)
-          end
-        end,
+        onClick = saveName,
       }),
     }),
   })
@@ -370,6 +386,10 @@ render = function()
     table.insert(bandsRight, bandRow(i + 5))
   end
   local current = if preset == "custom" then "Custom" else presetLabel(preset)
+  local top = 0
+  for _, g in gains do
+    top = math.max(top, g)
+  end
   local side = ui.box({ width = 1, height = 470, fill = LINE })
   panel.render(ui.column({ flexGrow = 1, gap = 0, fill = GLASS, paddingH = 10, paddingV = 6 }, {
     border(deviceLabels(), { label(`┤ {current} ├`, { color = "primary" }) }),
@@ -387,8 +407,40 @@ render = function()
       presetColumn(),
       side,
     }),
-    border({ label("┤ drag a band · click a preset · name it and save ├", { color = FAINT }) }, { label(`┤ preamp {fmt(-peak())} dB ├`, { color = DIM }) }),
+    border({ label("┤ drag a band · click a preset · name it and save ├", { color = FAINT }) }, if devId() == "arctis" then { label(`┤ preamp {fmt(-top)} dB ├`, { color = DIM }) } else {}),
   }))
+end
+
+function onKey(chord, pressed, repeated)
+  if not pressed or (repeated and chord == "return") then
+    return
+  end
+  if chord == "return" and nameText ~= "" then
+    saveName()
+    return
+  end
+  local rows, at = {}, 0
+  for _, name in builtins do
+    table.insert(rows, { name = name, mine = false })
+  end
+  for _, name in saved do
+    table.insert(rows, { name = name, mine = true })
+  end
+  for i, row in rows do
+    if rowKey(row.name, row.mine) == cursor then
+      at = i
+    end
+  end
+  if #rows == 0 then
+    return
+  end
+  if chord == "return" and rows[at] ~= nil then
+    pick(rows[at].name, rows[at].mine)
+  elseif chord == "up" or chord == "down" then
+    at = math.clamp(at + (if chord == "up" then -1 else 1), 1, #rows)
+    cursor = rowKey(rows[at].name, rows[at].mine)
+    render()
+  end
 end
 
 local sinceRead, sinceAlive = 0, 0
