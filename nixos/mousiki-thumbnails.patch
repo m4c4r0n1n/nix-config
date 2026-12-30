@@ -1,6 +1,8 @@
+diff --git a/src/app_cover.cpp b/src/app_cover.cpp
+index 79a7af2..daf13e9 100644
 --- a/src/app_cover.cpp
 +++ b/src/app_cover.cpp
-@@ -175,7 +175,7 @@
+@@ -175,7 +175,7 @@ void App::cycle_cover_look(int dir) {
  }
  
  const CoverImage* App::player_cover() const {
@@ -9,29 +11,33 @@
      const TrackMetadata md = display_metadata();
      CoverRequest rq;
      rq.path = path_utf8(current_.path);
+diff --git a/src/settings.h b/src/settings.h
+index f3a9d7d..7befbb1 100644
+--- a/src/settings.h
++++ b/src/settings.h
+@@ -570,7 +570,7 @@ struct Settings : VizPrefs {
+     // first of the library) is loaded and stands paused at its place; the play / pause key (p) starts it. true = it starts playing at once. config.txt: AutoPlay=.
+     bool auto_play = false;
+     // YT-DLP (GENERAL): the arguments of the yt-dlp commands Mousiki starts (ytdlp_options.h). The defaults are what Mousiki always did.
+-    bool ytdlp_android = true, ytdlp_ipv4 = true, ytdlp_format = true, ytdlp_retry = true, ytdlp_nightly = false;
++    bool ytdlp_android = false, ytdlp_ipv4 = true, ytdlp_format = true, ytdlp_retry = true, ytdlp_nightly = false;
+     int ytdlp_cookies = 0; // 0 = none, 1.. = the browser whose cookies yt-dlp reads (firefox, chrome, chromium, edge, brave, safari)
+     // Pause Sphere (ANIMA/VIZ -> SPHERE): true = the sphere stops turning while the track is paused; false (the default) = it goes on
+     // turning (at the full frame rate: Reduce Motion When Paused leaves a turning sphere alone). config.txt: PauseSphere=.
+diff --git a/src/youtube_source.cpp b/src/youtube_source.cpp
+index 6cebf5f..efdaab0 100644
 --- a/src/youtube_source.cpp
 +++ b/src/youtube_source.cpp
-@@ -35,7 +35,7 @@
- // gives us a title before we commit to a deterministic cache filename.
- static bool probe_title(const std::string& query, std::string& id, std::string& title, std::string& artist) {
-     ProcResult r =
--        run_capture({"yt-dlp", "-4", "--no-warnings", "--extractor-args", "youtube:player_client=android;player_skip=webpage,configs,js", "--match-filters",
-+        run_capture({"yt-dlp", "-4", "--no-warnings", "--match-filters",
-                      "categories *= 'Music' & duration >= 90", "--flat-playlist", "--print", "%(id)s\t%(title)s\t%(uploader)s", "ytsearch10:" + query});
-     if (!r.ok() || r.out.empty()) return false;
- 
-@@ -82,8 +82,8 @@
-         return std::nullopt;
-     }
-     const std::string url = "https://www.youtube.com/watch?v=" + id;
--    ProcResult r = yt_dlp_download({"-4", "--no-warnings", "--extractor-args", "youtube:player_client=android;player_skip=webpage,configs,js", "-x", "-f",
--                                    "bestaudio/best", "--audio-format", "opus", "--audio-quality", "0", "-o",
-+    ProcResult r = yt_dlp_download({"-4", "--no-warnings", "-x", "-f",
-+                                    "bestaudio/best", "--audio-format", "opus", "--audio-quality", "0", "--embed-thumbnail", "--convert-thumbnails", "jpg", "-o",
-                                     ytdlp_template_literal(path_utf8(cached.parent_path() / cached.stem())) + ".%(ext)s"},
-                                    url);
- 
-@@ -131,7 +131,7 @@
+@@ -31,7 +31,7 @@ static std::vector<std::string> audio_download_options(const fs::path& cached) {
+     for (const std::string& x : ytdlp_opts::cookie_args()) o.push_back(x);
+     o.push_back("-x");
+     for (const std::string& x : ytdlp_opts::format_args()) o.push_back(x);
+-    for (const char* x : {"--audio-format", "opus", "--audio-quality", "0", "-o"}) o.push_back(x);
++    for (const char* x : {"--audio-format", "opus", "--audio-quality", "0", "--embed-thumbnail", "--convert-thumbnails", "jpg", "-o"}) o.push_back(x);
+     o.push_back(ytdlp_template_literal(path_utf8(cached.parent_path() / cached.stem())) + ".%(ext)s");
+     return o;
+ }
+@@ -181,7 +181,7 @@ std::optional<SongResult> YoutubeSource::resolve_by_id(const std::string& video_
          if (auto hit = find_cached()) return SongResult{title, artist, *hit, true};
          const fs::path stem = cache_.path_for(title, "opus");
          ProcResult r = yt_dlp_download(
@@ -40,14 +46,16 @@
          if (auto got = find_cached()) return SongResult{title, artist, *got, false};
          if (error_out) *error_out = "yt-dlp download failed:\n" + r.out;
          return std::nullopt;
-@@ -160,8 +160,8 @@
-         }
-     }
-     const std::string url = "https://www.youtube.com/watch?v=" + video_id;
--    ProcResult r = yt_dlp_download({"-4", "--no-warnings", "--extractor-args", "youtube:player_client=android;player_skip=webpage,configs,js", "-x", "-f",
--                                    "bestaudio/best", "--audio-format", "opus", "--audio-quality", "0", "-o",
-+    ProcResult r = yt_dlp_download({"-4", "--no-warnings", "-x", "-f",
-+                                    "bestaudio/best", "--audio-format", "opus", "--audio-quality", "0", "--embed-thumbnail", "--convert-thumbnails", "jpg", "-o",
-                                     ytdlp_template_literal(path_utf8(cached.parent_path() / cached.stem())) + ".%(ext)s"},
-                                    url);
+diff --git a/src/ytdlp_options.h b/src/ytdlp_options.h
+index 7be0f08..c27e53b 100644
+--- a/src/ytdlp_options.h
++++ b/src/ytdlp_options.h
+@@ -10,7 +10,7 @@
+ namespace mousiki::ytdlp_opts {
  
+ struct State {
+-    std::atomic<bool> android{true};   // --extractor-args youtube:player_client=android;player_skip=webpage,configs,js
++    std::atomic<bool> android{false};  // --extractor-args youtube:player_client=android;player_skip=webpage,configs,js
+     std::atomic<bool> ipv4{true};      // -4
+     std::atomic<bool> format{true};    // -f bestaudio/best (audio downloads)
+     std::atomic<bool> retry{true};     // a failed download is tried again with yt-dlp's own clients, then without the forced format

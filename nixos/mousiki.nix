@@ -4,13 +4,13 @@
 
 stdenv.mkDerivation rec {
   pname = "mousiki-plus";
-  version = "5.4.0";
+  version = "5.6.0";
 
   src = fetchFromGitHub {
     owner = "StSchwerdtfeger";
     repo = "mousiki-plus";
     rev = "v${version}";
-    hash = "sha256-/W0l63FvLJmmAbPHw1Ga+RZPYyNboSxiP2OywB5+O4I=";
+    hash = "sha256-PRRebNS7F67uH/Moan3MM36nr7optTyFFKEW1ND0VAQ=";
   };
 
   # Gradients use the wallpaper palette, and YouTube streams keep their thumbnail.

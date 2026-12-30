@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 use std::process::Command;
 use std::time::Duration;
 use std::{env, fs, path::Path};
-use tools::{capture, current_wallpaper, home, run_quiet};
+use tools::{capture, current_wallpaper, expand, home, run_quiet, wpe_video};
 
 #[derive(Clone, Copy)]
 struct Found {
@@ -63,6 +63,35 @@ fn wallpaper() -> Option<String> {
     }
 }
 
+// One frame of a video can be a black cut or a flash, so a Workshop video is judged by twelve frames across the clip.
+fn clip_sheet(path: &str) -> Option<String> {
+    if !path.starts_with(&expand("~/.cache/walls/wpe/")) {
+        return None;
+    }
+    let video = wpe_video()?;
+    let length: f64 = capture(
+        Command::new("ffprobe").args(["-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", &video]),
+        Duration::from_secs(10),
+    )?
+    .trim()
+    .parse()
+    .ok()?;
+    let sheet = format!("{}/wallcolors-{}.png", env::var("XDG_RUNTIME_DIR").ok()?, std::process::id());
+    let mut command = Command::new("ffmpeg");
+    command.args(["-v", "error", "-y"]);
+    let (mut filter, mut joined) = (String::new(), String::new());
+    for n in 0..12 {
+        let at = format!("{:.2}", length * (n as f64 + 0.5) / 12.0);
+        command.args(["-threads", "1", "-ss", &at, "-i", &video]);
+        filter += &format!("[{n}:v]trim=end_frame=1,scale=100:56:flags=area,setsar=1,setpts=0[f{n}];");
+        joined += &format!("[f{n}]");
+    }
+    filter += &format!("{joined}concat=n=12,tile=4x3");
+    command.args(["-filter_complex", &filter, "-frames:v", "1", &sheet]);
+    capture(&mut command, Duration::from_secs(20))?;
+    Path::new(&sheet).exists().then_some(sheet)
+}
+
 fn colours(path: &str) -> Vec<Found> {
     let out = capture(
         Command::new("magick").args([&format!("{path}[0]"), "-sample", "400x", "-colors", "96", "-format", "%c", "histogram:info:"]),
@@ -110,7 +139,7 @@ fn first_max<T: Copy>(items: &[T], key: impl Fn(&T) -> f64) -> T {
     best
 }
 
-fn spread(found: &[Found]) -> Vec<Hsl> {
+fn spread(found: &[Found], least: f64) -> Vec<Hsl> {
     let mut tinted: Vec<Found> = found.iter().copied().filter(|c| c.chroma > 0.08).collect();
     if tinted.is_empty() {
         return (0..6).map(|n| (0.0, 0.0, 0.58 + 0.05 * n as f64)).collect();
@@ -126,7 +155,8 @@ fn spread(found: &[Found]) -> Vec<Hsl> {
     let total = |g: &Vec<Found>| g.iter().map(|c| c.count).sum::<u64>();
     groups.sort_by(|a, b| total(b).cmp(&total(a)));
     let top = total(&groups[0]) as f64;
-    let groups: Vec<_> = groups.into_iter().filter(|g| total(g) as f64 >= top * 0.3).take(6).collect();
+    let least = (top * 0.3).max(found.iter().map(|c| c.count).sum::<u64>() as f64 * least).min(top);
+    let groups: Vec<_> = groups.into_iter().filter(|g| total(g) as f64 >= least).take(6).collect();
     let mut mains = Vec::new();
     for (index, group) in groups.iter().enumerate() {
         let first = first_max(group, |c| c.count as f64);
@@ -172,8 +202,8 @@ fn flow(colors: Vec<Hsl>) -> Vec<Hsl> {
     ordered
 }
 
-fn palette(found: &[Found]) -> BTreeMap<u32, String> {
-    let colors = flow(spread(found));
+fn palette(found: &[Found], least: f64) -> BTreeMap<u32, String> {
+    let colors = flow(spread(found, least));
     let (base_h, base_s) = (colors[0].0, colors[0].1);
     let mut slots = BTreeMap::new();
     slots.insert(0, shade((base_h, base_s * 0.4, 0.14)));
@@ -194,16 +224,34 @@ fn palette(found: &[Found]) -> BTreeMap<u32, String> {
     slots
 }
 
+// Colours worth keeping live in ~/.config/ghostty/kept, one theme file per wallpaper, and are used as they are.
+fn kept(path: &str) -> Option<String> {
+    let stem = Path::new(path).file_stem()?.to_str()?;
+    let name = if path.starts_with(&expand("~/.cache/walls/wpe/")) { stem.split('-').next()? } else { stem };
+    fs::read_to_string(expand(&format!("~/.config/ghostty/kept/{name}"))).ok()
+}
+
+fn fresh(path: &str) -> String {
+    let sheet = clip_sheet(path);
+    // Glowing edges on a black clip are a few stray pixels in every hue, so there a second hue has to cover 1% of it.
+    let least = if sheet.is_some() { 0.01 } else { 0.0 };
+    let slots = palette(&colours(sheet.as_deref().unwrap_or(path)), least);
+    if let Some(sheet) = sheet {
+        let _ = fs::remove_file(sheet);
+    }
+    let mut text = String::from("# Written by ghostty-wallcolors from the wallpaper's real colours.\n");
+    for (slot, colour) in &slots {
+        text += &format!("palette = {slot}={colour}\n");
+    }
+    text
+}
+
 fn main() {
     let Some(path) = wallpaper() else {
         eprintln!("ghostty-wallcolors: no wallpaper set");
         std::process::exit(1);
     };
-    let slots = palette(&colours(&path));
-    let mut text = String::from("# Written by ghostty-wallcolors from the wallpaper's real colours.\n");
-    for (slot, colour) in &slots {
-        text += &format!("palette = {slot}={colour}\n");
-    }
+    let text = kept(&path).unwrap_or_else(|| fresh(&path));
     let out = home() + "/.config/ghostty/themes/noctalia-extra";
     if let Err(e) = fs::write(&out, text) {
         eprintln!("ghostty-wallcolors: {out}: {e}");
@@ -223,13 +271,21 @@ mod tests {
 
     #[test]
     fn orange_wallpaper_keeps_its_orange() {
-        let main = spread(&[found(159, 166.0, 84.0, 40.0), found(28, 169.0, 18.0, 10.0)])[0];
+        let main = spread(&[found(159, 166.0, 84.0, 40.0), found(28, 169.0, 18.0, 10.0)], 0.0)[0];
         assert!(main.0 > 0.045 && main.0 < 0.07);
     }
 
     #[test]
+    fn stray_neon_on_a_black_clip_is_ignored() {
+        let clip = [found(9700, 5.0, 5.0, 5.0), found(120, 200.0, 20.0, 30.0), found(80, 50.0, 50.0, 246.0), found(60, 59.0, 237.0, 123.0)];
+        let red = |c: &Hsl| c.0 <= 0.045 || c.0 >= 0.97;
+        assert!(spread(&clip, 0.01).iter().all(red));
+        assert!(!spread(&clip, 0.0).iter().all(red));
+    }
+
+    #[test]
     fn dull_wallpaper_still_takes_its_red() {
-        let main = spread(&[found(159, 40.0, 11.0, 19.0), found(28, 110.0, 6.0, 15.0)])[0];
+        let main = spread(&[found(159, 40.0, 11.0, 19.0), found(28, 110.0, 6.0, 15.0)], 0.0)[0];
         assert!(main.0 >= 0.97 && main.1 > 0.8);
     }
 }

@@ -1,7 +1,9 @@
+diff --git a/src/settings.cpp b/src/settings.cpp
+index de1fe9b..ee49c71 100644
 --- a/src/settings.cpp
 +++ b/src/settings.cpp
-@@ -3,6 +3,11 @@
- #include "app_dirs.h"
+@@ -4,6 +4,11 @@
+ #include "durable_file.h"
  #include "milkdrop.h"
  #include "settings.h"
 +#include <sys/stat.h>
@@ -12,9 +14,9 @@
  #include <cstdlib>
  #include "vivid.h"
  #include "process_util.h"   // physical_memory_mb(): the cap of TrackBufferMB
-@@ -88,7 +93,43 @@
- namespace {
- struct RGB { int r, g, b; };
+@@ -96,7 +101,43 @@ struct RGB {
+     int r, g, b;
+ };
  
 +// Gradients are computed here, so they must use the terminal's real colours.
 +// Ghostty's wallpaper palette is re-read whenever the file changes.
@@ -54,5 +56,5 @@
 +    RGB live;
 +    if (ghostty_palette_rgb(idx, live)) return live;
      // Standard 16 colors (0-15)
-     static const RGB basic16[16] = {
-         {0,0,0}, {128,0,0}, {0,128,0}, {128,128,0},
+     static const RGB basic16[16] = {{0, 0, 0},       {128, 0, 0}, {0, 128, 0}, {128, 128, 0}, {0, 0, 128}, {128, 0, 128}, {0, 128, 128}, {192, 192, 192},
+                                     {128, 128, 128}, {255, 0, 0}, {0, 255, 0}, {255, 255, 0}, {0, 0, 255}, {255, 0, 255}, {0, 255, 255}, {255, 255, 255}};

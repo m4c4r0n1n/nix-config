@@ -84,8 +84,8 @@ tooltip_format = "{:%A %-m/%-d/%Y}"
 
 [widget.warp]
 type = "custom_button"
-glyph = "cloud-off"
-tooltip = "WARP is off. Click to turn on"
+glyph = "cloud-lock"
+tooltip = "WARP is on. Click to turn off"
 
 [widget.warp.actions]
 left = "exec /home/chrome/.local/bin/warp-toggle"

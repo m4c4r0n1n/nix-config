@@ -322,6 +322,7 @@
     ffmpeg
     gcc
     gnumake
+    guvcview
     imagemagick
     lazygit
     libnotify
