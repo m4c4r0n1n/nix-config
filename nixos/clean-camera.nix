@@ -2,6 +2,11 @@
 
 let
   loopback = "${config.boot.kernelPackages.v4l2loopback.bin}/bin/v4l2loopback-ctl";
+  # Needs AVX2 to keep up with 30 frames a second.
+  steady = pkgs.runCommandCC "steady" { nativeBuildInputs = [ pkgs.rustc ]; } ''
+    mkdir -p $out/lib/frei0r-1
+    rustc --edition 2024 -O -C target-cpu=x86-64-v3 --crate-type cdylib -o $out/lib/frei0r-1/steady.so ${./steady.rs}
+  '';
   chain = lib.concatStringsSep " ! ";
   input = chain [
     "v4l2src device=/dev/webcam"
@@ -10,7 +15,7 @@ let
     "queue max-size-buffers=2"
     "videoconvert n-threads=4"
     "queue max-size-buffers=2"
-    "frei0r-filter-hqdn3d spatial=0.04 temporal=0.2"
+    "frei0r-filter-steady"
     "queue max-size-buffers=2"
     "videoconvert n-threads=4"
   ];
@@ -36,7 +41,8 @@ in
     wantedBy = lib.mkForce [ ];
     bindsTo = [ "dev-webcam.device" ];
     after = [ "dev-webcam.device" ];
-    environment.FREI0R_PATH = "${pkgs.frei0r}/lib/frei0r-1";
+    environment.FREI0R_PATH = "${steady}/lib/frei0r-1";
+    environment.STEADY_CAMERA = "/dev/webcam";
     # A fixed number, or it can take video0 at boot and apps open the wrong one.
     # An app that still has it open keeps the old one alive, so that one is used again.
     preStart = lib.mkForce ''
