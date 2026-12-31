@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Camera
+Comment=Take photos and record video
+Keywords=camera;webcam;cam;photo;video;webcamoid;
+TryExec=webcamoid
+Exec=webcamoid
+Icon=camera-web
+Categories=AudioVideo;Video;Recorder;

@@ -8,6 +8,7 @@
   imports =
     [ # Include the results of the hardware scan.
       ./hardware-configuration.nix
+      ./clean-camera.nix
     ] ++ lib.optional (builtins.pathExists ./local.nix) ./local.nix;   # this machine only, not in git
 
   # A build from the git repo cannot see local.nix and would remove Docker, the site and SSH.
@@ -22,6 +23,7 @@
   systemd.services.lactd.serviceConfig.IOSchedulingClass = "idle";
   systemd.services.NetworkManager-wait-online.enable = false;
   networking.modemmanager.enable = false;
+  services.udev.packages = [ pkgs.libmtp.out ];
   services.udev.extraRules = ''
     ACTION=="add|change", KERNEL=="sd[a-z]", ATTR{queue/rotational}=="1", ATTR{queue/scheduler}="bfq"
   '';
@@ -322,7 +324,11 @@
     ffmpeg
     gcc
     gnumake
-    guvcview
+    (webcamoid.overrideAttrs (o: {
+      patches = (o.patches or [ ]) ++ [ ./webcamoid-look.patch ];
+      # Qt keeps a compiled copy of the window and would show the old one after a patch change.
+      qtWrapperArgs = [ "--set" "QML_DISABLE_DISK_CACHE" "1" ];
+    }))
     imagemagick
     lazygit
     libnotify

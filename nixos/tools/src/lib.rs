@@ -23,28 +23,37 @@ pub fn uid() -> u32 {
 
 pub const WPE_ITEMS: &str = "~/.local/share/Steam/steamapps/workshop/content/431960";
 pub const WPE_LAST: &str = "~/.local/state/noctalia/wpe-last";
+pub const WPE_LOOPS: &str = "~/.cache/walls/loops";
 
 pub fn workshop_id_ok(id: &str) -> bool {
     !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit())
 }
 
-// The video behind the active Wallpaper Engine wallpaper; scenes have none.
-pub fn wpe_video() -> Option<String> {
-    let id = fs::read_to_string(expand(WPE_LAST)).ok()?;
-    let id = id.trim();
+pub enum Workshop {
+    Video(String),
+    Scene(String),
+}
+
+pub fn wpe_kind(id: &str) -> Option<Workshop> {
     if !workshop_id_ok(id) {
         return None;
     }
     let dir = format!("{}/{id}", expand(WPE_ITEMS));
     let project: serde_json::Value = serde_json::from_slice(&fs::read(format!("{dir}/project.json")).ok()?).ok()?;
     if !project.get("type")?.as_str()?.eq_ignore_ascii_case("video") {
-        return None;
+        return Some(Workshop::Scene(format!("{}/{id}.mp4", expand(WPE_LOOPS))));
     }
     let file = project.get("file")?.as_str()?;
     if file.contains("..") || file.starts_with('/') {
         return None;
     }
-    let path = format!("{dir}/{file}");
+    Some(Workshop::Video(format!("{dir}/{file}")))
+}
+
+// The video behind the active Wallpaper Engine wallpaper. A scene has none, so its filmed loop stands in.
+pub fn wpe_video() -> Option<String> {
+    let id = fs::read_to_string(expand(WPE_LAST)).ok()?;
+    let (Workshop::Video(path) | Workshop::Scene(path)) = wpe_kind(id.trim())?;
     std::path::Path::new(&path).is_file().then_some(path)
 }
 
@@ -131,6 +140,9 @@ mod tests {
         };
         assert!(video(r#"{"type":"Video","file":"clip.mp4"}"#).unwrap().ends_with("/431960/42/clip.mp4"));
         assert_eq!(video(r#"{"type":"scene","file":"clip.mp4"}"#), None);
+        fs::create_dir_all(home.join(".cache/walls/loops")).unwrap();
+        fs::write(home.join(".cache/walls/loops/42.mp4"), b"x").unwrap();
+        assert!(video(r#"{"type":"scene","file":"scene.json"}"#).unwrap().ends_with("/walls/loops/42.mp4"));
         assert_eq!(video(r#"{"type":"video","file":"../../../../../../../../etc/passwd"}"#), None);
         assert_eq!(video(r#"{"type":"video","file":"/etc/passwd"}"#), None);
         fs::write(home.join(".local/state/noctalia/wpe-last"), "../42").unwrap();

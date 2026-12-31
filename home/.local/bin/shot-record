@@ -1,8 +1,21 @@
 #!/usr/bin/env bash
-# shot-record start "X,Y WxH" [desktop] [mic] | stop | toggle-running
+# shot-record start "X,Y WxH" [desktop] [mic] | stop | running | save FILE NAME | edit FILE NAME | delete FILE
 state="${XDG_RUNTIME_DIR:-/tmp}/shot-record.pid"
+dir="$HOME/Videos/Recordings"
+new="$dir/.new"
 node() { wpctl inspect "$1" | sed -n "s/.*node.name = \"\(.*\)\"/\1/p"; }
 running() { [[ -s $state ]] && kill -0 "$(cat "$state")" 2>/dev/null; }
+# Moves an unsaved recording to its name and prints the new path. Never replaces a file.
+keep() {
+  [[ $1 == "$new"/*.mp4 && $1 != *..* && -f $1 ]] || return 1
+  local name=${2//[[:cntrl:]\/]/ } to n=2
+  name=${name%.mp4}
+  while [[ $name == [.\ ]* ]]; do name=${name:1}; done
+  [[ -n ${name// /} ]] || name=$(basename "$1" .mp4)
+  to="$dir/$name.mp4"
+  while [[ -e $to ]]; do to="$dir/$name $((n++)).mp4"; done
+  mv -n -- "$1" "$to" && echo "$to"
+}
 case ${1:-} in
   running) running ;;
   stop)
@@ -15,18 +28,20 @@ case ${1:-} in
       for _ in {1..100}; do kill -0 "$pid" 2>/dev/null || break; sleep 0.05; done
     fi
     file=$(cat "$state.file" 2>/dev/null); rm -f "$state" "$state.file" "$state.stopping"
-    if (( worked )); then
+    if (( worked )) && [[ -s $file ]]; then
       (
-        reply=$(notify-send -a Screenshot -A default=Show -w "Recording saved" "$file")
-        [[ $reply == default ]] && busctl --user call org.freedesktop.FileManager1 /org/freedesktop/FileManager1 org.freedesktop.FileManager1 ShowItems ass 1 "file://$file" "" >/dev/null
+        SHOT_FILE=$file setsid -w qs -p "$HOME/.config/quickshell/shot-done"; sleep 1
+        [[ -e $file ]] || exit 0
+        reply=$(notify-send -a Screenshot -A save=Save -A delete=Delete -w "Recording not saved yet" "$(basename "$file")")
+        [[ -n $reply ]] && "$0" "$reply" "$file" ""
       ) >/dev/null 2>&1 &
       disown
     else notify-send -a Screenshot "Recording stopped" "The recorder had already quit. Nothing usable was saved."; fi ;;
   start)
     running && exit 0
     geom=$2; shift 2
-    dir="$HOME/Videos/Recordings"; mkdir -p "$dir"
-    file="$dir/rec-$(date +%Y-%m-%d_%H-%M-%S).mp4"
+    mkdir -p "$new"
+    file="$new/rec-$(date +%Y-%m-%d_%H-%M-%S).mp4"
     args=(-g "$geom" -f "$file" -c h264_nvenc -y --no-dmabuf -D)
     for a in "$@"; do
       [[ $a == desktop ]] && args+=(--audio="$(node @DEFAULT_AUDIO_SINK@).monitor")
@@ -42,5 +57,14 @@ case ${1:-} in
       ( while running; do sleep 0.5; done; [[ -e $state && ! -e $state.stopping ]] && "$0" stop ) >/dev/null 2>&1 &
       disown
     else rm -f "$state" "$state.file"; notify-send -a Screenshot "Recording failed" "$(tail -1 "${state%.pid}.log")"; exit 1; fi ;;
+  save)
+    file=$(keep "$2" "$3") || { notify-send -a Screenshot "Could not save the recording" "It is still in $new"; exit 1; }
+    reply=$(notify-send -a Screenshot -A default=Show -w "Recording saved" "$file")
+    [[ $reply == default ]] && busctl --user call org.freedesktop.FileManager1 /org/freedesktop/FileManager1 org.freedesktop.FileManager1 ShowItems ass 1 "file://$file" "" >/dev/null ;;
+  edit)
+    file=$(keep "$2" "$3") || { notify-send -a Screenshot "Could not save the recording" "It is still in $new"; exit 1; }
+    app=("$HOME"/Applications/filmcraft-*.AppImage)
+    if [[ -x ${app[-1]} ]]; then exec "${app[-1]}" --empty "$file"; else xdg-open "$file"; fi ;;
+  delete) [[ $2 == "$new"/*.mp4 && $2 != *..* ]] && rm -f -- "$2" ;;
   *) exit 2 ;;
 esac

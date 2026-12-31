@@ -2,17 +2,18 @@
 
 rustPlatform.buildRustPackage {
   pname = "file-tui";
-  version = "1.0.0";
+  version = "1.1.0";
 
   src = fetchFromGitHub {
     owner = "m4c4r0n1n";
     repo = "file-tui";
-    rev = "a9b1144839e205cf91afae8b0146a9d88a9cc642";
-    hash = "sha256-RhrSU0nW0vIVeyl5oWSN/KS7L1TPU7IM0fn3wra94/s=";
+    rev = "cd4776b704c431198ed6c0abb7b08a4ffb6d426c";
+    hash = "sha256-KxUk7nDyCnwMm+r4FSyBCTxPySPY9B6+KQEJTasJN84=";
   };
 
-  cargoHash = "sha256-/pFY+Cic3GV83Iavmocsr8l5eoBEYcyDinwSAAqZwTo=";
+  cargoHash = "sha256-poTn4HBpZkx8IkWezre6AmytubdmQ+hwFgXKo9AyaX0=";
   nativeBuildInputs = [ makeWrapper ];
+  buildInputs = [ libarchive ];
   doCheck = false;
 
   postInstall = ''

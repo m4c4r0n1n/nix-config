@@ -1,0 +1,365 @@
+--- a/libAvKys/Lib/src/qml/akpalettegroup.cpp
++++ b/libAvKys/Lib/src/qml/akpalettegroup.cpp
+@@ -925,6 +925,27 @@
+ {
+     auto palette = QGuiApplication::palette();
+ 
++    if (fileName.isEmpty()) {
++        for (auto group: {QPalette::Active, QPalette::Disabled, QPalette::Inactive}) {
++            auto base = palette.color(group, QPalette::Base);
++            auto text = palette.color(group, QPalette::WindowText);
++            auto mix = [&base, &text] (qreal k) {
++                return QColor::fromRgbF(base.redF() + k * (text.redF() - base.redF()),
++                                        base.greenF() + k * (text.greenF() - base.greenF()),
++                                        base.blueF() + k * (text.blueF() - base.blueF()));
++            };
++
++            palette.setColor(group, QPalette::Window, base);
++            palette.setColor(group, QPalette::Button, mix(0.12));
++            palette.setColor(group, QPalette::Mid, mix(0.2));
++            palette.setColor(group, QPalette::Light, mix(0.25));
++            palette.setColor(group, QPalette::Dark, mix(0.25));
++            palette.setColor(group, QPalette::ToolTipBase, mix(0.12));
++        }
++
++        return palette;
++    }
++
+     QMap<QPalette::ColorGroup, QString> cgToStr {
+         {QPalette::Active  , "Active"  },
+         {QPalette::Disabled, "Disabled"},
+--- a/libAvKys/Plugins/AudioDevice/src/audiodeviceelement.cpp
++++ b/libAvKys/Plugins/AudioDevice/src/audiodeviceelement.cpp
+@@ -295,8 +295,7 @@
+     qint64 streamId = Ak::id();
+ 
+     if (audioDevice->init(device, caps)) {
+-        QElapsedTimer et;
+-        et.start();
++        qint64 pts = 0;
+ 
+         while (this->m_readFramesLoop) {
+             if (this->m_pause) {
+@@ -315,7 +314,8 @@
+             memcpy(packet.data(),
+                    buffer.constData(),
+                    qMin<size_t>(packet.size(), buffer.size()));
+-            packet.setPts(et.elapsed() * caps.rate() / 1000);
++            packet.setPts(pts);
++            pts += qint64(samples);
+             packet.setDuration(samples);
+             packet.setTimeBase({1, caps.rate()});
+             packet.setIndex(0);
+--- a/libAvKys/Plugins/AudioDevice/src/pulseaudio/src/audiodevpulseaudio.cpp
++++ b/libAvKys/Plugins/AudioDevice/src/pulseaudio/src/audiodevpulseaudio.cpp
+@@ -348,6 +348,18 @@
+                              device) != this->d->m_sources.cend();
+     this->d->m_mutex.unlock();
+ 
++    this->d->m_samples = qMax(this->latency() * caps.rate() / 1000, 1);
++
++    // The server hands out sound in 2 second blocks unless a size is given.
++    pa_buffer_attr attr;
++    attr.maxlength = uint32_t(-1);
++    attr.tlength = uint32_t(-1);
++    attr.prebuf = uint32_t(-1);
++    attr.minreq = uint32_t(-1);
++    attr.fragsize = uint32_t(this->d->m_samples
++                             * this->d->m_curBps
++                             * this->d->m_curChannels);
++
+     int error;
+     this->d->m_paSimple =
+             pa_simple_new(nullptr,
+@@ -357,7 +369,7 @@
+                           QCoreApplication::organizationName().toStdString().c_str(),
+                           &ss,
+                           nullptr,
+-                          nullptr,
++                          isInput? &attr: nullptr,
+                           &error);
+ 
+     if (!this->d->m_paSimple) {
+@@ -368,7 +380,6 @@
+         return false;
+     }
+ 
+-    this->d->m_samples = qMax(this->latency() * caps.rate() / 1000, 1);
+     this->d->m_streamMutex.unlock();
+ 
+     return true;
+--- a/StandAlone/share/qml/LocalSettingsMenu.qml
++++ b/StandAlone/share/qml/LocalSettingsMenu.qml
+@@ -50,7 +50,6 @@
+     MenuItem {
+         text: qsTr("Video recording settings")
+         icon.source: "image://icons/video"
+-        enabled: videoSettings
+ 
+         onClicked: settingsMenu.openRecordingSettings()
+     }
+--- a/StandAlone/share/qml/main.qml
++++ b/StandAlone/share/qml/main.qml
+@@ -39,6 +39,7 @@
+     readonly property string filePrefix: Ak.platform() == "windows"?
+                                              "file:///":
+                                              "file://"
++    property bool photoTaken: false
+ 
+     function version()
+     {
+@@ -61,6 +62,7 @@
+                             .arg(recording.imagesDirectory)
+                             .arg(mediaTools.currentTime())
+                             .arg(recording.imageFormat))
++        photoTaken = true
+         photoPreviewSaveAnimation.start()
+     }
+ 
+@@ -278,10 +280,9 @@
+             height: AkUnit.create(64 * AkTheme.controlScale, "dp").pixels
+             Layout.fillWidth: true
+ 
+-            readonly property real smallButton: AkUnit.create(48 * AkTheme.controlScale, "dp").pixels
+             readonly property real bigButton: AkUnit.create(64 * AkTheme.controlScale, "dp").pixels
+             readonly property real previewSize: AkUnit.create(48 * AkTheme.controlScale, "dp").pixels
+-            readonly property int animationTime: 200
++            readonly property real gap: AkUnit.create(16 * AkTheme.controlScale, "dp").pixels
+ 
+             AK.ImageButton {
+                 id: photoPreview
+@@ -313,92 +314,102 @@
+                     }
+                 }
+             }
++            Button {
++                text: copied.running? qsTr("Copied"): qsTr("Copy")
++                x: photoPreview.width + cameraControls.gap
++                y: (parent.height - height) / 2
++                visible: wdgMainWidget.photoTaken
++                Accessible.name: qsTr("Copy")
++                Accessible.description: qsTr("Copy the last photo to the clipboard")
++
++                onClicked: {
++                    if (recording.copyToClipboard())
++                        copied.restart()
++                }
++
++                Timer {
++                    id: copied
++                    interval: 1500
++                }
++            }
+             RoundButton {
+                 id: photoButton
+                 icon.source: "image://icons/photo"
+                 width: cameraControls.bigButton
+                 height: cameraControls.bigButton
+-                x: (parent.width - width) / 2
++                x: (parent.width - cameraControls.gap) / 2 - width
+                 y: (parent.height - height) / 2
+                 ToolTip.visible: hovered
+                 ToolTip.text: qsTr("Take a photo")
+-                Accessible.name:
+-                    cameraControls.state == ""?
+-                        qsTr("Take a photo"):
+-                        qsTr("Image capture mode")
+-                Accessible.description:
+-                    cameraControls.state == ""?
+-                        qsTr("Make a capture and save it to an image file"):
+-                        qsTr("Put %1 in image capture mode").arg(mediaTools.applicationName)
++                Accessible.name: qsTr("Take a photo")
++                Accessible.description: qsTr("Make a capture and save it to an image file")
+                 focus: true
+                 enabled: recording.state == AkElement.ElementStateNull
+-                         && (videoLayer.state == AkElement.ElementStatePlaying
+-                             || cameraControls.state == "Video")
++                         && videoLayer.state == AkElement.ElementStatePlaying
+ 
+                 onClicked: {
+-                    if (cameraControls.state == "Video") {
+-                        cameraControls.state = ""
+-                    } else {
+-                        mediaTools.showAd(MediaTools.AdType_Interstitial);
++                    mediaTools.showAd(MediaTools.AdType_Interstitial);
+ 
+-                        if (!captureSettingsDialog.useFlash
+-                            || videoLayer.deviceType(videoLayer.videoInput) != VideoLayer.InputCamera) {
+-                            savePhoto()
++                    if (!captureSettingsDialog.useFlash
++                        || videoLayer.deviceType(videoLayer.videoInput) != VideoLayer.InputCamera) {
++                        savePhoto()
+ 
+-                            return
+-                        }
++                        return
++                    }
+ 
+-                        if (captureSettingsDialog.delay == 0) {
+-                            if (captureSettingsDialog.useFlash)
+-                                flash.shot()
+-                            else
+-                                savePhoto()
++                    if (captureSettingsDialog.delay == 0) {
++                        if (captureSettingsDialog.useFlash)
++                            flash.shot()
++                        else
++                            savePhoto()
+ 
+-                            return
+-                        }
++                        return
++                    }
+ 
+-                        if (updateProgress.running) {
+-                            updateProgress.stop()
+-                            pgbPhotoShot.value = 0
+-                        } else {
+-                            pgbPhotoShot.start = new Date().getTime()
+-                            updateProgress.start()
+-                        }
++                    if (updateProgress.running) {
++                        updateProgress.stop()
++                        pgbPhotoShot.value = 0
++                    } else {
++                        pgbPhotoShot.start = new Date().getTime()
++                        updateProgress.start()
+                     }
+                 }
+             }
+             RoundButton {
+                 id: videoButton
+-                icon.source: recording.state == AkElement.ElementStateNull?
+-                                 "image://icons/video":
+-                                 "image://icons/record-stop"
+-                width: cameraControls.smallButton
+-                height: cameraControls.smallButton
+-                x: parent.width - width
++                width: cameraControls.bigButton
++                height: cameraControls.bigButton
++                x: (parent.width + cameraControls.gap) / 2
+                 y: (parent.height - height) / 2
+                 ToolTip.visible: hovered
+                 ToolTip.text: recording.state == AkElement.ElementStateNull?
+                                   qsTr("Record video"):
+                                   qsTr("Stop video recording")
+                 Accessible.name:
+-                    cameraControls.state == ""?
+-                        qsTr("Video capture mode"):
+                     recording.state == AkElement.ElementStateNull?
+                         qsTr("Record video"):
+                         qsTr("Stop video recording")
+                 Accessible.description:
+-                    cameraControls.state == ""?
+-                        qsTr("Put %1 in video recording mode").arg(mediaTools.applicationName):
+                     recording.state == AkElement.ElementStateNull?
+                         qsTr("Start recording to a video file"):
+                         qsTr("Stop current video recording")
+                 enabled: videoLayer.state == AkElement.ElementStatePlaying
+-                         || cameraControls.state == ""
++
++                contentItem: Item {
++                    Rectangle {
++                        readonly property bool stopped: recording.state == AkElement.ElementStateNull
++
++                        anchors.centerIn: parent
++                        width: AkUnit.create((stopped? 24: 20) * AkTheme.controlScale, "dp").pixels
++                        height: width
++                        radius: stopped? width / 2: width / 6
++                        color: "#e5484d"
++                        opacity: videoButton.enabled? 1: 0.4
++                    }
++                }
+ 
+                 onClicked: {
+-                    if (cameraControls.state == "") {
+-                        cameraControls.state = "Video"
+-                    } else if (recording.state == AkElement.ElementStateNull) {
++                    if (recording.state == AkElement.ElementStateNull) {
+                         mediaTools.showAd(MediaTools.AdType_Interstitial);
+ 
+                         if (captureSettingsDialog.useFlash
+@@ -419,11 +430,11 @@
+                 id: videoPreview
+                 text: qsTr("Open last video")
+                 icon.source: pathToUrl(recording.lastVideoPreview)
+-                width: 0
+-                height: 0
++                width: cameraControls.previewSize
++                height: cameraControls.previewSize
+                 fillMode: AkColorizedImage.PreserveAspectCrop
+                 cache: false
+-                visible: false
++                visible: videoPreview.status == Image.Ready
+                 x: parent.width - width
+                 y: (parent.height - height) / 2
+                 ToolTip.visible: hovered
+@@ -446,68 +457,6 @@
+                     }
+                 }
+             }
+-
+-            states: [
+-                State {
+-                    name: "Video"
+-
+-                    PropertyChanges {
+-                        target: photoPreview
+-                        width: 0
+-                        height: 0
+-                        visible: false
+-                    }
+-                    PropertyChanges {
+-                        target: photoButton
+-                        width: cameraControls.smallButton
+-                        height: cameraControls.smallButton
+-                        x: 0
+-                    }
+-                    PropertyChanges {
+-                        target: videoButton
+-                        width: cameraControls.bigButton
+-                        height: cameraControls.bigButton
+-                        x: (parent.width - width) / 2
+-                    }
+-                    PropertyChanges {
+-                        target: videoPreview
+-                        width: cameraControls.previewSize
+-                        height: cameraControls.previewSize
+-                        visible: true
+-                    }
+-                    PropertyChanges {
+-                        target: localSettings
+-                        videoSettings: true
+-                    }
+-                    PropertyChanges {
+-                        target: captureSettingsDialog
+-                        videoSettings: true
+-                    }
+-                }
+-            ]
+-
+-            transitions: Transition {
+-                PropertyAnimation {
+-                    target: photoPreview
+-                    properties: "width,height,visible"
+-                    duration: cameraControls.animationTime
+-                }
+-                PropertyAnimation {
+-                    target: photoButton
+-                    properties: "radius,x"
+-                    duration: cameraControls.animationTime
+-                }
+-                PropertyAnimation {
+-                    target: videoButton
+-                    properties: "radius,x"
+-                    duration: cameraControls.animationTime
+-                }
+-                PropertyAnimation {
+-                    target: videoPreview
+-                    properties: "width,height,visible"
+-                    duration: cameraControls.animationTime
+-                }
+-            }
+         }
+         ProgressBar {
+             id: pgbPhotoShot

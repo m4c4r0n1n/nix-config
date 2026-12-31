@@ -205,7 +205,7 @@ numlock_toggle = true
 "Mod+V" = { action = "spawn noctalia msg panel-toggle clipboard", repeat = false }
 "Mod+Shift+V" = { action = "spawn noctalia msg panel-toggle launcher /emo", repeat = false }
 "Mod+C" = { action = "spawn noctalia msg panel-toggle control-center home", repeat = false }
-"Mod+Shift+C" = { action = "spawn guvcview -x 1920x1080 -f MJPG -i /home/chrome/Pictures/Camera/photo.jpg -j /home/chrome/Videos/Camera/video.mkv", repeat = false }
+"Mod+Shift+C" = { action = "spawn webcamoid", repeat = false }
 "Ctrl+Shift+E" = { action = "spawn ghostty -e file-tui", repeat = false }
 "Mod+Slash" = { action = "cheatsheet-toggle", repeat = false }
 "Mod+Shift+P" = { action = "spawn /home/chrome/.local/bin/power-menu", repeat = false }
@@ -399,6 +399,18 @@ default_floating_size_px = { width = 176, height = 44 }
 default_position = { x = 0, y = 42, anchor = "top" }
 default_pinned = true
 default_focused = false
+border_width = 0
+shadow = false
+
+# Save, rename, edit or delete, shown when a recording ends.
+[[window_rule]]
+match.title = "^shot-done$"
+block_capture = true
+default_floating = true
+default_floating_size_px = { width = 520, height = 116 }
+default_position = { x = 0, y = 42, anchor = "top" }
+default_pinned = true
+default_focused = true
 border_width = 0
 shadow = false
 

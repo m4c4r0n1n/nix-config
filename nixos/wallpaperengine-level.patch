@@ -1,0 +1,124 @@
+--- a/src/WallpaperEngine/Audio/Drivers/Recorders/PulseAudioPlaybackRecorder.cpp
++++ b/src/WallpaperEngine/Audio/Drivers/Recorders/PulseAudioPlaybackRecorder.cpp
+@@ -31,13 +31,15 @@
+ 
+     // Careful when to pa_stream_peek() and pa_stream_drop()!
+     // c.f. https://www.freedesktop.org/software/pulseaudio/doxygen/stream_8h.html#ac2838c449cde56e169224d7fe3d00824
+-    const uint8_t* data = nullptr;
++    const float* data = nullptr;
+     size_t currentSize;
+     if (pa_stream_peek (stream, reinterpret_cast<const void**> (&data), &currentSize) != 0) {
+ 	sLog.error ("Failed to peek at stream data...");
+ 	return;
+     }
+ 
++    currentSize /= sizeof (float);
++
+     if (data == nullptr && currentSize == 0) {
+ 	// No data in the buffer, ignore.
+ 	return;
+@@ -64,17 +66,17 @@
+ 		    dataToCopy + (numberOfFullBuffers - 1) * WAVE_BUFFER_SIZE, currentSize - WAVE_BUFFER_SIZE
+ 		);
+ 		// copy directly into the final buffer
+-		memcpy (recorder->audioBuffer, &data[startOfLastBuffer], WAVE_BUFFER_SIZE * sizeof (uint8_t));
++		memcpy (recorder->audioBuffer, &data[startOfLastBuffer], WAVE_BUFFER_SIZE * sizeof (float));
+ 		// copy whatever is left to the read/write buffer
+ 		recorder->currentWritePointer = currentSize - startOfLastBuffer - WAVE_BUFFER_SIZE;
+ 		memcpy (
+ 		    recorder->audioBufferTmp, &data[startOfLastBuffer + WAVE_BUFFER_SIZE],
+-		    recorder->currentWritePointer * sizeof (uint8_t)
++		    recorder->currentWritePointer * sizeof (float)
+ 		);
+ 	    } else {
+ 		// okay, no full extra packets available, copy the rest of the data and flip the buffers
+-		memcpy (&recorder->audioBufferTmp[recorder->currentWritePointer], data, dataToCopy * sizeof (uint8_t));
+-		uint8_t* tmp = recorder->audioBuffer;
++		memcpy (&recorder->audioBufferTmp[recorder->currentWritePointer], data, dataToCopy * sizeof (float));
++		float* tmp = recorder->audioBuffer;
+ 		recorder->audioBuffer = recorder->audioBufferTmp;
+ 		recorder->audioBufferTmp = tmp;
+ 		// reset write pointer
+@@ -85,7 +87,7 @@
+ 	    recorder->fullFrameReady = true;
+ 	} else {
+ 	    // copy over available data to the tmp buffer and everything should be set
+-	    memcpy (&recorder->audioBufferTmp[recorder->currentWritePointer], data, dataToCopy * sizeof (uint8_t));
++	    memcpy (&recorder->audioBufferTmp[recorder->currentWritePointer], data, dataToCopy * sizeof (float));
+ 	    recorder->currentWritePointer += dataToCopy;
+ 	}
+     }
+@@ -103,7 +105,7 @@
+     auto* recorder = static_cast<PulseAudioPlaybackRecorder::PulseAudioData*> (userdata);
+ 
+     pa_sample_spec spec;
+-    spec.format = PA_SAMPLE_U8;
++    spec.format = PA_SAMPLE_FLOAT32NE;
+     spec.rate = 44100;
+     spec.channels = 1;
+ 
+@@ -141,10 +143,10 @@
+     // setup latency
+     pa_buffer_attr attr {};
+ 
+-    // 10 = latency msecs, 750 = max msecs to store
++    // 50 = latency msecs, 750 = max msecs to store
+     size_t bytesPerSec = pa_bytes_per_second (&spec);
+-    attr.fragsize = bytesPerSec * 10 / 100;
+-    attr.maxlength = attr.fragsize + bytesPerSec * 750 / 100;
++    attr.fragsize = bytesPerSec * 50 / 1000;
++    attr.maxlength = attr.fragsize + bytesPerSec * 750 / 1000;
+ 
+     if (pa_stream_connect_record (recorder->captureStream, monitor_name.c_str (), &attr, PA_STREAM_ADJUST_LATENCY)
+ 	!= 0) {
+@@ -196,8 +198,8 @@
+ PulseAudioPlaybackRecorder::PulseAudioPlaybackRecorder () :
+     m_captureData (
+ 	{ .kisscfg = kiss_fftr_alloc (WAVE_BUFFER_SIZE, 0, nullptr, nullptr),
+-	  .audioBuffer = new uint8_t[WAVE_BUFFER_SIZE],
+-	  .audioBufferTmp = new uint8_t[WAVE_BUFFER_SIZE] }
++	  .audioBuffer = new float[WAVE_BUFFER_SIZE] {},
++	  .audioBufferTmp = new float[WAVE_BUFFER_SIZE] {} }
+     ) {
+     this->m_mainloop = pa_mainloop_new ();
+     this->m_mainloopApi = pa_mainloop_get_api (this->m_mainloop);
+@@ -253,9 +255,16 @@
+ 
+     this->m_captureData.fullFrameReady = false;
+ 
+-    // convert audio data to deltas so the fft library can properly handle it
++    // Follow the loudest recent sound, so quiet music moves the bars as much as loud music.
++    // Below the floor it is silence and stays still.
++    float loudest = 0.0f;
++    for (int i = 0; i < WAVE_BUFFER_SIZE; i++) {
++	loudest = fmax (loudest, fabs (this->m_captureData.audioBuffer[i]));
++    }
++    this->m_level = fmax (fmax (loudest, this->m_level * 0.994f), 0.01f);
++
+     for (int i = 0; i < WAVE_BUFFER_SIZE; i++) {
+-	this->m_audioFFTbuffer[i] = (this->m_captureData.audioBuffer[i] - 128) / 128.0f;
++	this->m_audioFFTbuffer[i] = this->m_captureData.audioBuffer[i] * 0.9f / this->m_level;
+     }
+ 
+     // perform full fft pass
+--- a/src/WallpaperEngine/Audio/Drivers/Recorders/PulseAudioPlaybackRecorder.h
++++ b/src/WallpaperEngine/Audio/Drivers/Recorders/PulseAudioPlaybackRecorder.h
+@@ -17,8 +17,8 @@
+      */
+     struct PulseAudioData {
+ 	kiss_fftr_cfg kisscfg;
+-	uint8_t* audioBuffer;
+-	uint8_t* audioBufferTmp;
++	float* audioBuffer;
++	float* audioBufferTmp;
+ 	size_t currentWritePointer;
+ 	bool fullFrameReady;
+ 	pa_stream* captureStream;
+@@ -36,6 +36,7 @@
+     pa_context* m_context;
+     PulseAudioData m_captureData;
+ 
++    float m_level = 0.01f;
+     float m_audioFFTbuffer[WAVE_BUFFER_SIZE] = { 0.0f };
+     kiss_fft_cpx m_FFTinfo[WAVE_BUFFER_SIZE / 2 + 1] = { { .r = 0.0f, .i = 0.0f } };
+     float m_FFTdestination64[64] = { 0 };

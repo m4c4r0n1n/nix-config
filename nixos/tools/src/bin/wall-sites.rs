@@ -4,12 +4,12 @@ use std::io::BufRead;
 use std::os::fd::AsRawFd;
 use std::os::unix::process::CommandExt;
 use std::path::Path;
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{mpsc, LazyLock};
 use std::time::{Duration, Instant, SystemTime};
 use std::{env, fs, thread};
-use tools::{capture, expand, run_quiet, uid, wait_timeout, which};
+use tools::{capture, expand, run_quiet, uid, wait_timeout, which, Workshop};
 
 type Error = Box<dyn std::error::Error>;
 type Item = (String, String, String, String, String);
@@ -280,20 +280,161 @@ fn wpe_launch(id: &str) {
     command
         .args(["--screen-root", "DP-1", "--bg", &format!("{}/{id}", *WPE_ITEMS), "--assets-dir", &WPE_ASSETS])
         .args(["--scaling", wpe_scaling(&noctalia_get("wallpaper.fill_mode")), "--silent"])
-        .args(["--screenshot", &snap, "--screenshot-delay", "5"])
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null());
+        .args(["--screenshot", &snap, "--screenshot-delay", "5"]);
+    if let Ok(mut child) = detached(&mut command).spawn() {
+        thread::spawn(move || child.wait());
+        wpe_theme(&snap);
+        if let Ok(me) = env::current_exe() {
+            let _ = detached(Command::new(me).args(["wpe-film", id])).spawn().map(|mut c| thread::spawn(move || c.wait()));
+        }
+    }
+}
+
+fn detached(command: &mut Command) -> &mut Command {
+    command.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
     unsafe {
         command.pre_exec(|| {
             libc::setsid();
             Ok(())
-        });
+        })
     }
-    if let Ok(mut child) = command.spawn() {
-        thread::spawn(move || child.wait());
-        wpe_theme(&snap);
+}
+
+struct Running(Child);
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        unsafe { libc::kill(self.0.id() as i32, libc::SIGTERM) };
+        if wait_timeout(&mut self.0, Duration::from_secs(1)).is_none() {
+            let _ = self.0.kill();
+        }
+        let _ = self.0.wait();
     }
+}
+
+const FILM_SECONDS: u64 = 12;
+const FILM_KEEP: usize = 40;
+// The pointer starts on the last screen, so the wallpaper is filmed on the first.
+const FILM_SCREENS: &str = r#"[general]
+show_cheatsheet = false
+
+[output.HEADLESS-1]
+mode = "2580x1080@60"
+position = [0, 0]
+
+[output.HEADLESS-2]
+mode = "640x360@30"
+position = [2580, 0]
+"#;
+// A bus of its own that starts no desktop services.
+const FILM_BUS: &str = r#"<busconfig><type>session</type><listen>unix:tmpdir=/tmp</listen><policy context="default"><allow send_destination="*" eavesdrop="true"/><allow eavesdrop="true"/><allow own="*"/></policy></busconfig>"#;
+
+// Discord can only play a video, so a scene is filmed once on a hidden screen and kept as a seamless loop.
+fn wpe_film(id: &str) -> Result<(), Error> {
+    let Some(Workshop::Scene(target)) = tools::wpe_kind(id) else { return Ok(()) };
+    let lock = fs::File::create(format!("/run/user/{}/wpe-film.lock", uid()))?;
+    unsafe {
+        libc::nice(10);
+        libc::flock(lock.as_raw_fd(), libc::LOCK_EX);
+    }
+    if Path::new(&target).exists() || fs::read_to_string(&*WPE_LAST)?.trim() != id {
+        return Ok(());
+    }
+    let dir = format!("/run/user/{}/wpe-film-{}", uid(), std::process::id());
+    std::os::unix::fs::DirBuilderExt::mode(&mut fs::DirBuilder::new(), 0o700).create(&dir)?;
+    let made = film(id, &dir, &target);
+    let _ = fs::remove_dir_all(&dir);
+    made
+}
+
+fn film(id: &str, dir: &str, target: &str) -> Result<(), Error> {
+    fs::write(format!("{dir}/screens.toml"), FILM_SCREENS)?;
+    fs::write(format!("{dir}/bus.conf"), FILM_BUS)?;
+    let mut shoot = Command::new("dbus-run-session");
+    shoot.arg(format!("--config-file={dir}/bus.conf")).arg("--").arg(env::current_exe()?).args(["wpe-shoot", id, dir]);
+    let mut shoot = detached(&mut shoot).spawn()?;
+    if !wait_timeout(&mut shoot, Duration::from_secs(FILM_SECONDS + 30)).is_some_and(|s| s.success()) {
+        return Err("filming failed".into());
+    }
+    let raw = format!("{dir}/raw.mp4");
+    let mut probe = Command::new("ffprobe");
+    probe.args(["-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", &raw]);
+    let length: f64 = capture(&mut probe, Duration::from_secs(10)).ok_or("no film")?.trim().parse()?;
+    if length < 5.0 {
+        return Err("film too short".into());
+    }
+    let folder = Path::new(target).parent().ok_or("no folder")?;
+    fs::create_dir_all(folder)?;
+    let part = format!("{target}.part");
+    // The last second fades into the first, so the loop has no visible jump.
+    let filter = format!(
+        "[0:v]fps=30,format=yuv420p,split[a][b];[a]trim=start=1,setpts=PTS-STARTPTS[main];[b]trim=end=1,setpts=PTS-STARTPTS[head];[main][head]xfade=transition=fade:duration=1:offset={:.3}",
+        length - 2.0
+    );
+    let done = detached(Command::new("ffmpeg").args(["-nostdin", "-v", "error", "-y", "-i", &raw, "-filter_complex", &filter]).args([
+        "-an", "-c:v", "libx264", "-preset", "fast", "-crf", "21", "-movflags", "+faststart", "-f", "mp4", &part,
+    ]))
+    .status()?;
+    if !done.success() {
+        let _ = fs::remove_file(&part);
+        return Err("could not make the loop".into());
+    }
+    fs::rename(&part, target)?;
+    let mut loops: Vec<_> = fs::read_dir(folder)?.flatten().filter_map(|f| Some((f.metadata().ok()?.modified().ok()?, f.path()))).collect();
+    loops.sort();
+    for (_, old) in loops.iter().rev().skip(FILM_KEEP) {
+        let _ = fs::remove_file(old);
+    }
+    Ok(())
+}
+
+fn wpe_shoot(id: &str, dir: &str) -> Result<(), Error> {
+    if !tools::workshop_id_ok(id) {
+        return Err("bad id".into());
+    }
+    let hidden = |program: &str| {
+        let mut command = Command::new(program);
+        command.env("XDG_RUNTIME_DIR", dir).env("HOME", dir).env_remove("DISPLAY").env("PULSE_SERVER", "unix:/nonexistent");
+        command.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+        command
+    };
+    let (items, assets) = (format!("{}/{id}", *WPE_ITEMS), &*WPE_ASSETS);
+    let _screen = Running(
+        hidden("umbriel")
+            .env_remove("WAYLAND_DISPLAY")
+            .env("WLR_BACKENDS", "headless")
+            .env("WLR_HEADLESS_OUTPUTS", "2")
+            .args(["-c", &format!("{dir}/screens.toml")])
+            .spawn()?,
+    );
+    let socket = (0..50)
+        .find_map(|_| {
+            thread::sleep(Duration::from_millis(200));
+            fs::read_dir(dir).ok()?.flatten().map(|f| f.file_name().to_string_lossy().into_owned()).find(|n| re(r"^wayland-\d+$").is_match(n))
+        })
+        .ok_or("no hidden screen")?;
+    thread::sleep(Duration::from_millis(800));
+    // The frame rate comes first, so WPE_PATTERN never takes this one for the real wallpaper.
+    let _engine = Running(
+        hidden("linux-wallpaperengine")
+            .env("WAYLAND_DISPLAY", &socket)
+            .args(["--fps", "30", "--screen-root", "HEADLESS-1", "--bg", &items, "--assets-dir", assets])
+            .args(["--scaling", "fill", "--silent", "--no-audio-processing", "--no-fullscreen-pause"])
+            .spawn()?,
+    );
+    thread::sleep(Duration::from_secs(5));
+    let mut camera = hidden("wf-recorder")
+        .env("WAYLAND_DISPLAY", &socket)
+        .args(["-o", "HEADLESS-1", "-f", &format!("{dir}/raw.mp4"), "-c", "h264_nvenc", "-r", "30", "-y", "--no-dmabuf", "-D"])
+        .args(["-p", "cq=20", "-p", "preset=p5"])
+        .spawn()?;
+    thread::sleep(Duration::from_secs(FILM_SECONDS));
+    unsafe { libc::kill(camera.id() as i32, libc::SIGINT) };
+    if wait_timeout(&mut camera, Duration::from_secs(5)).is_none() {
+        let _ = camera.kill();
+        return Err("the recorder hung".into());
+    }
+    Ok(())
 }
 
 // An engine that lost its screen ignores SIGTERM.
@@ -630,6 +771,13 @@ fn main() {
         "video-fetch" => video_fetch(arg(2), arg(3), arg(4), arg(5)),
         "wpe-apply" => wpe_apply(arg(2)),
         "wpe-stop" => wpe_stop(),
+        "wpe-film" | "wpe-shoot" => {
+            let done = if arg(1) == "wpe-film" { wpe_film(arg(2)) } else { wpe_shoot(arg(2), arg(3)) };
+            if let Err(e) = done {
+                eprintln!("wall-sites: {e}");
+                std::process::exit(1);
+            }
+        }
         "wpe-restore" => {
             wpe_restore();
             wpe_watch();
@@ -650,7 +798,7 @@ fn main() {
                 "steam" => steam,
                 _ => {
                     eprintln!("usage: wall-sites <motionbgs|livebgs|moewalls|wpe|steam> PAGE [QUERY...]");
-                    eprintln!("       wall-sites <preview|steam-fetch|video-fetch|wpe-apply|wpe-stop|wpe-restore|live-apply|fill> ...");
+                    eprintln!("       wall-sites <preview|steam-fetch|video-fetch|wpe-apply|wpe-stop|wpe-film|wpe-restore|live-apply|fill> ...");
                     std::process::exit(2);
                 }
             };

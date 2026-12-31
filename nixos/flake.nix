@@ -47,6 +47,9 @@
   programs.noctalia.package = import ./noctalia-bars.nix noctalia.packages."x86_64-linux".default;
   services.displayManager.noctalia-greeter.package = noctalia-greeter.packages."x86_64-linux".default.overrideAttrs (o: { patches = (o.patches or [ ]) ++ [ ./noctalia-greeter-10bit.patch ]; });
 	 
+	 nixpkgs.overlays = [ (_: _: {
+	   linux-wallpaperengine = nixpkgs-unstable.legacyPackages."x86_64-linux".linux-wallpaperengine.overrideAttrs (o: { patches = (o.patches or [ ]) ++ [ ./wallpaperengine-level.patch ]; });
+	 }) ];
 	 environment.systemPackages = [
 	   (nixpkgs-unstable.legacyPackages."x86_64-linux".netwatch.overrideAttrs (o: { checkFlags = (o.checkFlags or [ ]) ++ [ "--skip=sandbox::linux::tests::parser_layer_leaves_fast_open_and_autobind_open" ]; }))
 	   (nixpkgs-unstable.legacyPackages."x86_64-linux".ghostty.overrideAttrs (o: { patches = (o.patches or [ ]) ++ [ ./ghostty-drag-out.patch ]; }))
