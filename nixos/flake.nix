@@ -40,7 +40,7 @@
 	luciole.nixosModules.default
 	({ ... }: {
 	 programs.umbriel.enable = true;
-	 programs.umbriel.package = umbriel.packages."x86_64-linux".default.overrideAttrs (o: { patches = (o.patches or [ ]) ++ [ ./umbriel-hdr-capture.patch ]; });
+	 programs.umbriel.package = umbriel.packages."x86_64-linux".default.overrideAttrs (o: { patches = (o.patches or [ ]) ++ [ ./umbriel-hdr-capture.patch ./umbriel-window-cursor.patch ]; });
 	 programs.luciole.enable = true;
 	 xdg.portal.extraPortals = [ luciole.packages."x86_64-linux".default ];
          programs.noctalia.enable = true;
@@ -48,7 +48,10 @@
   services.displayManager.noctalia-greeter.package = noctalia-greeter.packages."x86_64-linux".default.overrideAttrs (o: { patches = (o.patches or [ ]) ++ [ ./noctalia-greeter-10bit.patch ]; });
 	 
 	 nixpkgs.overlays = [ (_: _: {
-	   linux-wallpaperengine = nixpkgs-unstable.legacyPackages."x86_64-linux".linux-wallpaperengine.overrideAttrs (o: { patches = (o.patches or [ ]) ++ [ ./wallpaperengine-level.patch ]; });
+	   linux-wallpaperengine = nixpkgs-unstable.legacyPackages."x86_64-linux".linux-wallpaperengine.overrideAttrs (o: {
+	     patches = (o.patches or [ ]) ++ [ ./wallpaperengine-level.patch ./wallpaperengine-scenes.patch ];
+	     buildInputs = (o.buildInputs or [ ]) ++ [ nixpkgs-unstable.legacyPackages."x86_64-linux".fontconfig ];
+	   });
 	 }) ];
 	 environment.systemPackages = [
 	   (nixpkgs-unstable.legacyPackages."x86_64-linux".netwatch.overrideAttrs (o: { checkFlags = (o.checkFlags or [ ]) ++ [ "--skip=sandbox::linux::tests::parser_layer_leaves_fast_open_and_autobind_open" ]; }))

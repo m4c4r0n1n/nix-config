@@ -1,0 +1,61 @@
+diff --git a/libAvKys/Plugins/MultiSrc/src/ffmpeg/src/abstractstream.cpp b/libAvKys/Plugins/MultiSrc/src/ffmpeg/src/abstractstream.cpp
+--- a/libAvKys/Plugins/MultiSrc/src/ffmpeg/src/abstractstream.cpp
++++ b/libAvKys/Plugins/MultiSrc/src/ffmpeg/src/abstractstream.cpp
+@@ -490,28 +490,27 @@ void AbstractStreamPrivate::packetLoop()
+ void AbstractStreamPrivate::readPacket()
+ {
+     this->m_packetMutex.lock();
+-    bool gotPacket = true;
+ 
+     if (this->m_packets.isEmpty())
+-        gotPacket = this->m_packetQueueNotEmpty.wait(&this->m_packetMutex,
+-                                                     THREAD_WAIT_LIMIT);
++        this->m_packetQueueNotEmpty.wait(&this->m_packetMutex,
++                                         THREAD_WAIT_LIMIT);
+ 
+-    PacketPtr packet;
++    // The end is an empty packet in the queue. An empty queue only means that
++    // the file is still being read.
++    if (this->m_packets.isEmpty()) {
++        this->m_packetMutex.unlock();
+ 
+-    if (gotPacket && !this->m_packets.isEmpty()) {
+-        packet = this->m_packets.dequeue();
+-
+-        if (packet)
+-            this->m_packetQueueSize -= packet->size;
++        return;
+     }
+ 
+-    this->m_packetMutex.unlock();
++    PacketPtr packet = this->m_packets.dequeue();
+ 
+-    if (gotPacket) {
+-        self->processPacket(packet.data());
+-        emit self->notify();
+-    }
++    if (packet)
++        this->m_packetQueueSize -= packet->size;
+ 
++    this->m_packetMutex.unlock();
++    self->processPacket(packet.data());
++    emit self->notify();
+     self->decodeData();
+ 
+     if (!packet)
+diff --git a/libAvKys/Plugins/MultiSrc/src/ffmpeg/src/mediasourceffmpeg.cpp b/libAvKys/Plugins/MultiSrc/src/ffmpeg/src/mediasourceffmpeg.cpp
+--- a/libAvKys/Plugins/MultiSrc/src/ffmpeg/src/mediasourceffmpeg.cpp
++++ b/libAvKys/Plugins/MultiSrc/src/ffmpeg/src/mediasourceffmpeg.cpp
+@@ -382,7 +382,11 @@ void MediaSourceFFmpeg::seek(qint64 mSecs,
+     for (auto &stream: this->d->m_streamsMap)
+         stream->flush();
+ 
+-    av_seek_frame(this->d->m_inputContext.data(), -1, pts, 0);
++    // Forward, a short video without a later key frame is read to its end.
++    av_seek_frame(this->d->m_inputContext.data(),
++                  -1,
++                  pts,
++                  AVSEEK_FLAG_BACKWARD);
+     this->d->m_globalClock.setClock(qreal(pts) / AV_TIME_BASE);
+     this->d->m_dataMutex.unlock();
+ }

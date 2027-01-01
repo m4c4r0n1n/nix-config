@@ -1,0 +1,2558 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 3de95deea..217b374a7 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -37,6 +37,7 @@ find_package(LZ4 REQUIRED)
+ find_package(FFMPEG REQUIRED)
+ find_package(PulseAudio REQUIRED)
+ find_package(Freetype REQUIRED)
++find_package(Fontconfig REQUIRED)
+ 
+ set(ENABLE_OPT OFF)
+ set(SPIRV_CROSS_FORCE_PIC ON)
+@@ -587,6 +588,7 @@ target_link_libraries (linux-wallpaperengine-lib PUBLIC
+     ${MPV_LIBRARY}
+     ${PULSEAUDIO_LIBRARY}
+     Freetype::Freetype
++    Fontconfig::Fontconfig
+     ${WAYLAND_LIBRARIES}
+     ${X11_LIBRARIES}
+     ${DBUS_LIBRARIES}
+@@ -613,6 +615,7 @@ if (BUILD_TESTING)
+         ${MPV_LIBRARY}
+         ${PULSEAUDIO_LIBRARY}
+         Freetype::Freetype
++        Fontconfig::Fontconfig
+         ${WAYLAND_LIBRARIES}
+         ${X11_LIBRARIES}
+         ${DBUS_LIBRARIES}
+diff --git a/src/External/glslang-WallpaperEngine/glslang/MachineIndependent/Intermediate.cpp b/src/External/glslang-WallpaperEngine/glslang/MachineIndependent/Intermediate.cpp
+index 2f9b2bc0d..a11d9e35c 100644
+--- a/src/External/glslang-WallpaperEngine/glslang/MachineIndependent/Intermediate.cpp
++++ b/src/External/glslang-WallpaperEngine/glslang/MachineIndependent/Intermediate.cpp
+@@ -1002,14 +1002,11 @@ TIntermTyped* TIntermediate::addConversion(TOperator op, const TType& type, TInt
+ //
+ TIntermTyped* TIntermediate::addUniShapeConversion(TOperator op, const TType& type, TIntermTyped* node)
+ {
+-    // some source languages don't do this
+-    switch (getSource()) {
+-    case EShSourceHlsl:
+-        break;
+-    case EShSourceGlsl:
+-    default:
++    // Wallpaper Engine shaders rely on HLSL cutting the longer vector down
++    if (getSource() != EShSourceHlsl &&
++        (op == EOpFunctionCall || op == EOpReturn || !type.isVector() || !node->isVector() ||
++         node->getVectorSize() <= type.getVectorSize()))
+         return node;
+-    }
+ 
+     // some operations don't do this
+     switch (op) {
+@@ -1055,14 +1052,9 @@ TIntermTyped* TIntermediate::addUniShapeConversion(TOperator op, const TType& ty
+ //
+ void TIntermediate::addBiShapeConversion(TOperator op, TIntermTyped*& lhsNode, TIntermTyped*& rhsNode)
+ {
+-    // some source languages don't do this
+-    switch (getSource()) {
+-    case EShSourceHlsl:
+-        break;
+-    case EShSourceGlsl:
+-    default:
++    if (getSource() != EShSourceHlsl &&
++        (!lhsNode->isVector() || !rhsNode->isVector() || lhsNode->getVectorSize() == rhsNode->getVectorSize()))
+         return;
+-    }
+ 
+     // some operations don't do this
+     // 'break' will mean attempt bidirectional conversion
+@@ -2236,6 +2228,9 @@ TIntermSelection* TIntermediate::addSelection(TIntermTyped* cond, TIntermNodePai
+     // for static access analysis.
+     //
+ 
++    if (cond->getBasicType() == EbtFloat)
++        cond = createConversion(EbtBool, cond);
++
+     TIntermSelection* node = new TIntermSelection(cond, nodePair.node1, nodePair.node2);
+     node->setLoc(loc);
+ 
+@@ -2343,6 +2338,9 @@ TIntermTyped* TIntermediate::addSelection(TIntermTyped* cond, TIntermTyped* true
+             return falseBlock;
+     }
+ 
++    if (cond->getBasicType() == EbtFloat)
++        cond = createConversion(EbtBool, cond);
++
+     if (cond->getBasicType() != EbtBool) {
+         TIntermTyped* comparisonAgainst;
+ 
+@@ -3147,8 +3145,8 @@ bool TIntermediate::promoteBinary(TIntermBinary& node)
+ 
+     // HLSL implicitly promotes bool -> int for numeric operations.
+     // (Implicit conversions to make the operands match each other's types were already done.)
+-    if (getSource() == EShSourceHlsl &&
+-        (left->getBasicType() == EbtBool || right->getBasicType() == EbtBool)) {
++    // Wallpaper Engine shaders are HLSL at heart and multiply comparisons too.
++    if (left->getBasicType() == EbtBool || right->getBasicType() == EbtBool) {
+         switch (op) {
+         case EOpLessThan:
+         case EOpGreaterThan:
+diff --git a/src/External/glslang-WallpaperEngine/glslang/MachineIndependent/ParseHelper.cpp b/src/External/glslang-WallpaperEngine/glslang/MachineIndependent/ParseHelper.cpp
+index b0c609ba4..fffa20526 100644
+--- a/src/External/glslang-WallpaperEngine/glslang/MachineIndependent/ParseHelper.cpp
++++ b/src/External/glslang-WallpaperEngine/glslang/MachineIndependent/ParseHelper.cpp
+@@ -4186,6 +4186,7 @@ void TParseContext::boolCheck(const TSourceLoc& loc, const TIntermTyped* type)
+         case EbtInt16:
+         case EbtInt8:
+         case EbtInt64:
++        case EbtFloat:
+             isValidType = true;
+             break;
+ 
+@@ -7562,11 +7563,17 @@ const TFunction* TParseContext::findFunction120(const TSourceLoc& loc, const TFu
+             else {
+                 // if a candidate was already found and we match through the implicit promotion
+                 // just don't mark it as a match, so the call is not detected as ambiguous
+-                if (! function[i].type->sameElementShape(*call[i].type) && !call[i].type->canUseVecConstructorForHigherType(*function[i].type)) {
++                // a vector given for a single number loses the most, any other match is better
++                const bool firstOnly = call[i].type->canUseVecXForFloatType(*function[i].type);
++
++                if (! function[i].type->sameElementShape(*call[i].type) && !firstOnly &&
++                    !call[i].type->canUseVecConstructorForHigherType(*function[i].type)) {
+                     possibleMatch = false;
+                 }
+                 if (call[i].type->canUseVecConstructorForHigherType(*function[i].type)) {
+                     requiresCasts++;
++                } else if (firstOnly) {
++                    requiresCasts += 100;
+                 }
+                 // do direction-specific checks for conversion of basic type
+                 if (function[i].type->getQualifier().isParamInput()) {
+diff --git a/src/External/glslang-WallpaperEngine/glslang/MachineIndependent/linkValidate.cpp b/src/External/glslang-WallpaperEngine/glslang/MachineIndependent/linkValidate.cpp
+index 3ced222ec..4edfd11d5 100644
+--- a/src/External/glslang-WallpaperEngine/glslang/MachineIndependent/linkValidate.cpp
++++ b/src/External/glslang-WallpaperEngine/glslang/MachineIndependent/linkValidate.cpp
+@@ -1047,20 +1047,57 @@ void TIntermediate::mergeErrorCheck(TInfoSink& infoSink, const TIntermSymbol& sy
+                       // so some mokey-patching is due in this case...
+                       //
+                       const auto modifyNode = [&](TIntermNode* node, const TIntermSymbol& from) -> void {
++                          // code around the variable was checked against the size it was declared with,
++                          // so it keeps seeing only those components
++                          const auto declaredPart = [&](TIntermNode* child) -> TIntermTyped* {
++                              TIntermSymbol* used = child->getAsSymbolNode();
++
++                              if (used == nullptr || used->getId() != from.getId() || !used->isVector() ||
++                                  used->getVectorSize() >= from.getVectorSize())
++                                  return nullptr;
++
++                              const int size = used->getVectorSize();
++                              TSwizzleSelectors<TVectorSelector> parts;
++                              for (int part = 0; part < size; ++part)
++                                  parts.push_back(part);
++
++                              used->getWritableType().shallowCopy(from.getType());
++                              TIntermTyped* swizzle = addIndex(EOpVectorSwizzle, used, addSwizzle(parts, used->getLoc()), used->getLoc());
++                              swizzle->setType(TType(used->getBasicType(), EvqTemporary, used->getQualifier().precision, size));
++
++                              return swizzle;
++                          };
+                           auto actualFunction = [&](const auto &self, TIntermNode* node, const TIntermSymbol& from) -> void {
+                               if (node->getAsAggregate()) {
+-                                  for (auto& child : node->getAsAggregate()->getSequence())
+-                                      self(self, child, from);
++                                  const bool declarations = node->getAsAggregate()->getOp() == EOpLinkerObjects;
++
++                                  for (auto& child : node->getAsAggregate()->getSequence()) {
++                                      if (TIntermTyped* part = declarations ? nullptr : declaredPart(child))
++                                          child = part;
++                                      else
++                                          self(self, child, from);
++                                  }
+                               } else if (node->getAsUnaryNode()) {
+-                                  self(self, node->getAsUnaryNode()->getOperand(), from);
++                                  if (TIntermTyped* part = declaredPart(node->getAsUnaryNode()->getOperand()))
++                                      node->getAsUnaryNode()->setOperand(part);
++                                  else
++                                      self(self, node->getAsUnaryNode()->getOperand(), from);
+                               } else if (node->getAsBinaryNode()) {
+                                   TIntermBinary* binary = node->getAsBinaryNode();
++                                  const bool picks = binary->getOp() == EOpVectorSwizzle || binary->getOp() == EOpIndexDirect ||
++                                                     binary->getOp() == EOpIndexIndirect;
+ 
+                                   if (binary->getLeft()) {
+-                                      self(self, node->getAsBinaryNode()->getLeft(), from);
++                                      if (TIntermTyped* part = picks ? nullptr : declaredPart(binary->getLeft()))
++                                          binary->setLeft(part);
++                                      else
++                                          self(self, binary->getLeft(), from);
+                                   }
+                                   if (binary->getRight()) {
+-                                      self(self, node->getAsBinaryNode()->getRight(), from);
++                                      if (TIntermTyped* part = declaredPart(binary->getRight()))
++                                          binary->setRight(part);
++                                      else
++                                          self(self, binary->getRight(), from);
+                                   }
+                               } else if (node->getAsSelectionNode()) {
+                                   TIntermSelection* selection = node->getAsSelectionNode();
+@@ -1094,7 +1131,10 @@ void TIntermediate::mergeErrorCheck(TInfoSink& infoSink, const TIntermSymbol& sy
+                                       symbol->getWritableType ().shallowCopy (from.getType ());
+                                   }
+                               } else if (node->getAsBranchNode()) {
+-                                  if (node->getAsBranchNode()->getExpression()) {
++                                  if (TIntermTyped* part = node->getAsBranchNode()->getExpression()
++                                          ? declaredPart(node->getAsBranchNode()->getExpression()) : nullptr) {
++                                      node->getAsBranchNode()->setExpression(part);
++                                  } else if (node->getAsBranchNode()->getExpression()) {
+                                       self(self, node->getAsBranchNode()->getExpression(), from);
+                                   }
+                               } else if (node->getAsLoopNode()) {
+diff --git a/src/WallpaperEngine/Audio/Drivers/Recorders/PulseAudioPlaybackRecorder.cpp b/src/WallpaperEngine/Audio/Drivers/Recorders/PulseAudioPlaybackRecorder.cpp
+index f405dba35..e561d6f7f 100644
+--- a/src/WallpaperEngine/Audio/Drivers/Recorders/PulseAudioPlaybackRecorder.cpp
++++ b/src/WallpaperEngine/Audio/Drivers/Recorders/PulseAudioPlaybackRecorder.cpp
+@@ -279,7 +279,8 @@ void PulseAudioPlaybackRecorder::update () {
+ 	f2 = f1 * f1 + f2 * f2; // magnitude
+ 	f1 = 0.0f;
+ 
+-	if (f2 > 0.0f) {
++	// below one the logarithm turns negative and bars would point the wrong way
++	if (f2 > 1.0f) {
+ 	    f1 = 0.35f * log10 (f2);
+ 	}
+ 
+diff --git a/src/WallpaperEngine/Data/Builders/ColorBuilder.cpp b/src/WallpaperEngine/Data/Builders/ColorBuilder.cpp
+index e13a2d533..32d25bbcf 100644
+--- a/src/WallpaperEngine/Data/Builders/ColorBuilder.cpp
++++ b/src/WallpaperEngine/Data/Builders/ColorBuilder.cpp
+@@ -36,12 +36,14 @@ WallpaperEngine::Data::Builders::ColorBuilder::parse (const std::string& value,
+ 		"{}{}{}{}{}{}{}{}", number.at (0), number.at (0), number.at (1), number.at (1), number.at (2),
+ 		number.at (2), number.at (3), number.at (3)
+ 	    );
+-	} else if (number.size () != 6 && number.size () != 8) {
++	} else if (number.size () == 6) {
++	    number += std::format ("{:02x}", static_cast<int> (alpha * 255));
++	} else if (number.size () != 8) {
+ 	    sLog.exception ("Invalid CSS color notation for ", value);
+ 	}
+ 
+ 	// parse hex color
+-	const auto color = std::stoi (number, nullptr, 16);
++	const auto color = std::stoul (number, nullptr, 16);
+ 
+ 	return WallpaperEngine::Data::Model::Color (
+ 	    (color >> 24 & 0xFF) / 255.0f, (color >> 16 & 0xFF) / 255.0f, (color >> 8 & 0xFF) / 255.0f,
+@@ -59,7 +61,10 @@ WallpaperEngine::Data::Builders::ColorBuilder::parse (const std::string& value,
+ 	const auto final = vectorSize == 3 ? glm::ivec4 (VectorBuilder::parse<glm::ivec3> (copy), alpha * 255)
+ 					   : VectorBuilder::parse<glm::ivec4> (copy);
+ 
+-	return { final.r / 255.0f, final.g / 255.0f, final.b / 255.0f, final.a / 255.0f };
++	// "1 1 1" is white, only bigger numbers count up to 255
++	if (final.r > 1 || final.g > 1 || final.b > 1) {
++	    return { final.r / 255.0f, final.g / 255.0f, final.b / 255.0f, final.a / 255.0f };
++	}
+     }
+ 
+     return Model::Color (
+diff --git a/src/WallpaperEngine/Data/Model/Object.h b/src/WallpaperEngine/Data/Model/Object.h
+index 8c9f5222b..132b41e7b 100644
+--- a/src/WallpaperEngine/Data/Model/Object.h
++++ b/src/WallpaperEngine/Data/Model/Object.h
+@@ -613,7 +613,10 @@ struct TextData {
+     /** Padding inside the bounding box (x, y). WE writes this either as a "x y" string or as a
+      *  bare scalar meaning both axes; JsonExtensions::get<vec> accepts both forms. */
+     glm::vec2 padding;
+-    // TODO: PARSE LIMITS TOO!
++    /** Lines break at this many pixels, 0 when they never do */
++    float maxWidth;
++    /** Lines after this many are left out, 0 when they all stay */
++    int maxRows;
+ };
+ 
+ class Text : public Object, public TextData {
+diff --git a/src/WallpaperEngine/Data/Parsers/DynamicValueParser.cpp b/src/WallpaperEngine/Data/Parsers/DynamicValueParser.cpp
+index 777fa1a2a..cbb2c5399 100644
+--- a/src/WallpaperEngine/Data/Parsers/DynamicValueParser.cpp
++++ b/src/WallpaperEngine/Data/Parsers/DynamicValueParser.cpp
+@@ -30,7 +30,10 @@ DynamicValueUniquePtr DynamicValueParser::parse (const json& data, const Propert
+ 	    std::string str = valueIt;
+ 	    int size = Builders::VectorBuilder::preparseSize (str);
+ 
+-	    if (size == 1) {
++	    if (str.find_first_not_of ("0123456789.,+-eE \t") != std::string::npos) {
++		// words, not numbers
++		value->update (str, DynamicValue::UpdateSource::Initialization);
++	    } else if (size == 1) {
+ 		// scalar? text value?
+ 		std::size_t parsed = 0;
+ 		try {
+diff --git a/src/WallpaperEngine/Data/Parsers/ObjectParser.cpp b/src/WallpaperEngine/Data/Parsers/ObjectParser.cpp
+index 51f92f30a..0fc70853c 100644
+--- a/src/WallpaperEngine/Data/Parsers/ObjectParser.cpp
++++ b/src/WallpaperEngine/Data/Parsers/ObjectParser.cpp
+@@ -143,6 +143,12 @@ TextUniquePtr ObjectParser::parseText (const JSON& it, const Project& project, O
+ 	    .alignment = it.optional ("horizontalalign", it.optional ("alignment", std::string ("center"))),
+ 	    .verticalalign = it.optional ("verticalalign", std::string ("center")),
+ 	    .padding = it.optional ("padding", glm::vec2 (0.0f)),
++	    .maxWidth = it.user ("limitwidth", project.properties, false)->value->getBool ()
++		? it.user ("maxwidth", project.properties, 0.0f)->value->getFloat ()
++		: 0.0f,
++	    .maxRows = it.user ("limitrows", project.properties, false)->value->getBool ()
++		? it.user ("maxrows", project.properties, 0)->value->getInt ()
++		: 0,
+ 	}
+     );
+ }
+diff --git a/src/WallpaperEngine/Data/Parsers/PropertyParser.cpp b/src/WallpaperEngine/Data/Parsers/PropertyParser.cpp
+index d09591d50..88ae93621 100644
+--- a/src/WallpaperEngine/Data/Parsers/PropertyParser.cpp
++++ b/src/WallpaperEngine/Data/Parsers/PropertyParser.cpp
+@@ -142,11 +142,13 @@ PropertySharedPtr PropertyParser::parseFile (const JSON& it, const std::string&
+ }
+ 
+ PropertySharedPtr PropertyParser::parseTextInput (const JSON& it, const std::string& name) {
++    const auto value = it.require ("value", "Property must have a value");
++
+     return std::make_shared<PropertyTextInput> (
+ 	PropertyData {
+ 	    .name = name,
+ 	    .text = it.optional<std::string> ("text", ""),
+ 	},
+-	it.require ("value", "Property must have a value").dump ()
++	value.is_string () ? value.get<std::string> () : value.dump ()
+     );
+ }
+diff --git a/src/WallpaperEngine/FileSystem/Adapters/Virtual.cpp b/src/WallpaperEngine/FileSystem/Adapters/Virtual.cpp
+index ecb9d7e9e..d84ce4447 100644
+--- a/src/WallpaperEngine/FileSystem/Adapters/Virtual.cpp
++++ b/src/WallpaperEngine/FileSystem/Adapters/Virtual.cpp
+@@ -14,6 +14,10 @@ ReadStreamSharedPtr VirtualAdapter::open (const std::filesystem::path& path) con
+ 	throw std::filesystem::filesystem_error ("Cannot find file", path, std::error_code ());
+     }
+ 
++    // every file here is one shared stream, the last reader left it at its end
++    file->second->clear ();
++    file->second->seekg (0, std::ios_base::beg);
++
+     return file->second;
+ }
+ 
+diff --git a/src/WallpaperEngine/Render/Objects/CImage.cpp b/src/WallpaperEngine/Render/Objects/CImage.cpp
+index 470e29507..0c2594d0f 100644
+--- a/src/WallpaperEngine/Render/Objects/CImage.cpp
++++ b/src/WallpaperEngine/Render/Objects/CImage.cpp
+@@ -120,6 +120,7 @@ CImage::ResolvedTransform CImage::localTransform (const Object& object) {
+     } else if (object.is<Text> ()) {
+ 	const auto* text = object.as<Text> ();
+ 	scale = text->scale->value->getVec3 ();
++	angle = object.groupAngles->value->getVec3 ().z;
+     } else {
+ 	scale = object.groupScale->value->getVec3 ();
+ 	angle = object.groupAngles->value->getVec3 ().z;
+@@ -128,7 +129,7 @@ CImage::ResolvedTransform CImage::localTransform (const Object& object) {
+     return { origin, scale, angle };
+ }
+ 
+-CImage::ResolvedTransform CImage::resolveTransform (const Object& object) const {
++CImage::ResolvedTransform CImage::resolveTransform (const Wallpapers::CScene& scene, const Object& object) {
+     constexpr int kMaxParentDepth = 32;
+ 
+     // Walk up the parent chain leaf-first, bounded by kMaxParentDepth to guard
+@@ -143,7 +144,7 @@ CImage::ResolvedTransform CImage::resolveTransform (const Object& object) const
+ 	    sLog.error ("Parent transform chain is too deep; possible cycle at object id=", current->id);
+ 	    break;
+ 	}
+-	const auto* parentObject = this->getScene ().getObject (current->parent.value ());
++	const auto* parentObject = scene.getObject (current->parent.value ());
+ 	if (parentObject == nullptr) {
+ 	    break;
+ 	}
+@@ -187,7 +188,7 @@ CImage::CImage (Wallpapers::CScene& scene, const Image& image) :
+     auto scene_width = static_cast<float> (scene.getWidth ());
+     auto scene_height = static_cast<float> (scene.getHeight ());
+ 
+-    const auto transform = this->resolveTransform (this->getImage ());
++    const auto transform = resolveTransform (this->getScene (), this->getImage ());
+     glm::vec3 origin = transform.origin;
+     glm::vec2 size = this->getSize ();
+     glm::vec3 scale = transform.scale;
+@@ -1076,7 +1077,7 @@ void CImage::uploadGeometryBuffers (const glm::vec2& size) {
+ CImage::ResolvedTransform CImage::updateGeometryBuffers () {
+     auto sceneWidth = static_cast<float> (this->getScene ().getWidth ());
+     auto sceneHeight = static_cast<float> (this->getScene ().getHeight ());
+-    const auto transform = this->resolveTransform (this->getImage ());
++    const auto transform = resolveTransform (this->getScene (), this->getImage ());
+     glm::vec3 origin = transform.origin;
+     const glm::vec3 scale = transform.scale;
+     const glm::vec2 size = this->resolveGeometrySize (sceneWidth, sceneHeight, origin);
+diff --git a/src/WallpaperEngine/Render/Objects/CImage.h b/src/WallpaperEngine/Render/Objects/CImage.h
+index 07eeda276..1e57f982e 100644
+--- a/src/WallpaperEngine/Render/Objects/CImage.h
++++ b/src/WallpaperEngine/Render/Objects/CImage.h
+@@ -61,13 +61,15 @@ protected:
+ 
+     void updateScreenSpacePosition ();
+ 
++public:
+     struct ResolvedTransform {
+ 	glm::vec3 origin;
+ 	glm::vec3 scale;
+ 	float angle;
+     };
+ 
+-    [[nodiscard]] ResolvedTransform resolveTransform (const WallpaperEngine::Data::Model::Object& object) const;
++    [[nodiscard]] static ResolvedTransform
++    resolveTransform (const Wallpapers::CScene& scene, const WallpaperEngine::Data::Model::Object& object);
+ 
+     /**
+      * Computes the object's own transform (origin/scale/angle) without walking the
+diff --git a/src/WallpaperEngine/Render/Objects/CText.cpp b/src/WallpaperEngine/Render/Objects/CText.cpp
+index 8368634f2..628e87c63 100644
+--- a/src/WallpaperEngine/Render/Objects/CText.cpp
++++ b/src/WallpaperEngine/Render/Objects/CText.cpp
+@@ -1,11 +1,14 @@
+ #include "CText.h"
+ 
+-#include <filesystem>
++#include <algorithm>
++#include <format>
+ #include <vector>
+ 
+ #include <ft2build.h>
+ #include FT_FREETYPE_H
+ 
++#include <fontconfig/fontconfig.h>
++
+ #include <glm/gtc/matrix_transform.hpp>
+ #include <glm/gtc/type_ptr.hpp>
+ 
+@@ -14,22 +17,46 @@
+ #include "WallpaperEngine/Data/Model/UserSetting.h"
+ #include "WallpaperEngine/Logging/Log.h"
+ #include "WallpaperEngine/Render/Camera.h"
++#include "WallpaperEngine/Render/Objects/CImage.h"
+ #include "WallpaperEngine/Render/Wallpapers/CScene.h"
+ #include "WallpaperEngine/Scripting/ScriptEngine.h"
+ 
+ using namespace WallpaperEngine::Render::Objects;
+ 
+ namespace {
+-// TODO: Phase 2 – load font from wallpaper's materials/fonts/ using AssetLocator
+-// Phase 1 uses a system font instead of the font shipped by the wallpaper.
+-// Wallpaper Engine bundles .ttf files in `materials/fonts/`; wiring those in
+-// is deferred to Phase 2 along with dynamic/scripted text.
+-const std::vector<std::string> kFontCandidates = {
+-    "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+-    "/usr/share/fonts/TTF/DejaVuSans.ttf",
+-    "/usr/share/fonts/dejavu/DejaVuSans.ttf",
+-    "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
+-};
++// text boxes in the scenes are measured at 300 dots per inch
++constexpr float kPixelsPerPoint = 300.0f / 72.0f;
++constexpr float kMaxPixelSize = 2048.0f;
++constexpr const char* kSystemFont = "systemfont_";
++
++std::vector<unsigned long> decodeUtf8 (const std::string& text) {
++    std::vector<unsigned long> result;
++
++    for (size_t i = 0; i < text.size ();) {
++	const auto lead = static_cast<unsigned char> (text[i++]);
++	const int more = lead < 0x80 ? 0 : (lead >> 5) == 0x6 ? 1 : (lead >> 4) == 0xE ? 2 : (lead >> 3) == 0x1E ? 3 : -1;
++
++	if (more < 0) {
++	    continue;
++	}
++
++	unsigned long character = more == 0 ? lead : lead & (0x3F >> more);
++	int read = 0;
++
++	for (; read < more && i < text.size () && (static_cast<unsigned char> (text[i]) >> 6) == 0x2; ++read) {
++	    character = (character << 6) | (static_cast<unsigned char> (text[i++]) & 0x3F);
++	}
++
++	if (read == more) {
++	    result.push_back (character);
++	}
++    }
++
++    return result;
++}
++
++// Chinese, Japanese and Korean lines break between any two characters
++bool breaksAnywhere (const unsigned long character) { return character >= 0x2E80 && character < 0xE000; }
+ 
+ const char* kVertexShader = R"glsl(
+ #version 330 core
+@@ -86,10 +113,6 @@ CText::CText (Wallpapers::CScene& scene, const Text& text) :
+ }
+ 
+ CText::~CText () {
+-    if (m_layerHandle != Scripting::kInvalidLayerHandle) {
+-	this->getScene ().getScriptEngine ().destroyLayer (m_layerHandle);
+-	m_layerHandle = Scripting::kInvalidLayerHandle;
+-    }
+     if (m_vbo != 0) {
+ 	glDeleteBuffers (1, &m_vbo);
+     }
+@@ -102,8 +125,8 @@ CText::~CText () {
+     if (m_texture != 0) {
+ 	glDeleteTextures (1, &m_texture);
+     }
+-    if (m_ftFace != nullptr) {
+-	FT_Done_Face (m_ftFace);
++    for (FT_Face face : m_faces) {
++	FT_Done_Face (face);
+     }
+     if (m_ftLibrary != nullptr) {
+ 	FT_Done_FreeType (m_ftLibrary);
+@@ -111,37 +134,37 @@ CText::~CText () {
+ }
+ 
+ void CText::setup () {
+-    const bool scripted = m_text.text->value->getScriptSource ().has_value ();
+-    const auto& text = m_text.text->value->getString ();
+-
+-    // Nothing to render and no script to produce text later → bail.
+-    if (text.empty () && !scripted) {
+-	return;
+-    }
+-
+     if (!initFreeType ()) {
+ 	return;
+     }
+ 
+-    if (!loadEmbeddedFont () && !loadSystemFont ()) {
++    m_lastPixelSize = computePixelSize ();
++
++    if (!loadEmbeddedFont () && !loadSystemFont (' ')) {
+ 	return;
+     }
+ 
+-    m_lastPixelSize = computeEffectivePixelSize ();
+-    FT_Set_Pixel_Sizes (m_ftFace, 0, static_cast<FT_UInt> (m_lastPixelSize));
+-
+     buildShader ();
+-    // Scripted text may have an empty placeholder; use a single space so the
+-    // glyph texture has non-zero dimensions until the script produces a value.
+-    rebuildTextureFrom (text.empty () ? std::string (" ") : text);
+-
+-    if (scripted) {
+-	initScriptLayer ();
+-    }
++    rebuildTextureFrom (currentText ());
+ 
+     m_valid = m_texture != 0 && m_program != 0 && m_vao != 0;
+ }
+ 
++std::string CText::currentText () const {
++    const auto& value = *m_text.text->value;
++
++    switch (value.getType ()) {
++	case DynamicValue::UnderlyingType::String:
++	    return value.getString ();
++	case DynamicValue::UnderlyingType::Int:
++	    return std::to_string (value.getInt ());
++	case DynamicValue::UnderlyingType::Float:
++	    return std::format ("{}", value.getFloat ());
++	default:
++	    return "";
++    }
++}
++
+ bool CText::initFreeType () {
+     if (FT_Init_FreeType (&m_ftLibrary) == 0) {
+ 	return true;
+@@ -154,7 +177,7 @@ bool CText::loadEmbeddedFont () {
+     // Wallpapers packed in .pkg don't expose physical paths, so we read the font
+     // into memory and use FT_New_Memory_Face. m_fontData must outlive the face.
+     // `systemfont_*` references signal "use a system font"; let the fallback handle them.
+-    if (m_text.font.empty () || m_text.font.rfind ("systemfont_", 0) == 0) {
++    if (m_text.font.empty () || m_text.font.starts_with (kSystemFont)) {
+ 	return false;
+     }
+ 
+@@ -166,10 +189,14 @@ bool CText::loadEmbeddedFont () {
+ 	m_fontData.resize (static_cast<size_t> (size));
+ 	stream->read (reinterpret_cast<char*> (m_fontData.data ()), size);
+ 
++	FT_Face face = nullptr;
++
+ 	if (FT_New_Memory_Face (
+-		m_ftLibrary, m_fontData.data (), static_cast<FT_Long> (m_fontData.size ()), 0, &m_ftFace
++		m_ftLibrary, m_fontData.data (), static_cast<FT_Long> (m_fontData.size ()), 0, &face
+ 	    )
+ 	    == 0) {
++	    FT_Set_Pixel_Sizes (face, 0, m_lastPixelSize);
++	    m_faces.push_back (face);
+ 	    return true;
+ 	}
+ 
+@@ -182,101 +209,196 @@ bool CText::loadEmbeddedFont () {
+     return false;
+ }
+ 
+-bool CText::loadSystemFont () {
+-    std::string fontPath;
+-    for (const auto& candidate : kFontCandidates) {
+-	if (std::filesystem::exists (candidate)) {
+-	    fontPath = candidate;
+-	    break;
++bool CText::loadSystemFont (const unsigned long character) {
++    // the closest installed font to the one the wallpaper names that also has this character
++    // https://www.freedesktop.org/software/fontconfig/fontconfig-devel/fcfontmatch.html
++    FcPattern* wanted = FcPatternCreate ();
++    FcCharSet* characters = FcCharSetCreate ();
++
++    if (m_text.font.starts_with (kSystemFont)) {
++	const std::string family = m_text.font.substr (std::string (kSystemFont).size ());
++	FcPatternAddString (wanted, FC_FAMILY, reinterpret_cast<const FcChar8*> (family.c_str ()));
++    }
++
++    FcCharSetAddChar (characters, static_cast<FcChar32> (character));
++    FcPatternAddCharSet (wanted, FC_CHARSET, characters);
++    FcPatternAddBool (wanted, FC_SCALABLE, FcTrue);
++    FcConfigSubstitute (nullptr, wanted, FcMatchPattern);
++    FcDefaultSubstitute (wanted);
++
++    FcResult result = FcResultNoMatch;
++    FcPattern* found = FcFontMatch (nullptr, wanted, &result);
++    FcChar8* path = nullptr;
++    int index = 0;
++    FT_Face face = nullptr;
++
++    if (found != nullptr && FcPatternGetString (found, FC_FILE, 0, &path) == FcResultMatch) {
++	FcPatternGetInteger (found, FC_INDEX, 0, &index);
++
++	if (FT_New_Face (m_ftLibrary, reinterpret_cast<const char*> (path), index, &face) != 0) {
++	    sLog.error ("CText: cannot open the font ", reinterpret_cast<const char*> (path));
++	    face = nullptr;
+ 	}
+     }
+-    if (fontPath.empty ()) {
+-	sLog.error ("CText: no usable system font found");
++
++    if (found != nullptr) {
++	FcPatternDestroy (found);
++    }
++    FcCharSetDestroy (characters);
++    FcPatternDestroy (wanted);
++
++    if (face == nullptr) {
+ 	return false;
+     }
+-    if (FT_New_Face (m_ftLibrary, fontPath.c_str (), 0, &m_ftFace) != 0) {
+-	sLog.error ("CText: FT_New_Face failed for ", fontPath);
++
++    if (!m_faces.empty () && FT_Get_Char_Index (face, character) == 0) {
++	FT_Done_Face (face);
+ 	return false;
+     }
+-    return true;
+-}
+ 
+-unsigned int CText::computeEffectivePixelSize () const {
+-    // WE text objects often come with scale ~0.09 that, combined with a modest
+-    // pointsize, would rasterize glyphs to ~2px on screen (invisible). Rasterize
+-    // at higher resolution so that after the model scale is applied in render()
+-    // the on-screen size matches the intended pointsize.
+-    const glm::vec3 initialScale = m_text.scale->value->getVec3 ();
+-    const float avgScale = (initialScale.x + initialScale.y) * 0.5f;
+-    const float compensate = (avgScale > 0.0f && avgScale < 1.0f) ? std::min (1.0f / avgScale, 32.0f) : 1.0f;
+-    return std::max<unsigned int> (1u, static_cast<unsigned int> (m_text.pointSize->value->getFloat () * compensate));
++    FT_Set_Pixel_Sizes (face, 0, m_lastPixelSize);
++    m_faces.push_back (face);
++    return true;
+ }
+ 
+-void CText::initScriptLayer () {
+-    const auto& script = m_text.text->value->getScriptSource ();
++FT_Face CText::faceFor (const unsigned long character) {
++    for (FT_Face face : m_faces) {
++	if (FT_Get_Char_Index (face, character) != 0) {
++	    return face;
++	}
++    }
+ 
+-    if (!script.has_value ()) {
+-	return;
++    if (character > ' ' && m_searched.insert (character).second && loadSystemFont (character)) {
++	return m_faces.back ();
+     }
+ 
+-    m_layerHandle = this->getScene ().getScriptEngine ().createLayerScript (
+-	*script, m_text.text->value->getProperties (), m_text.text->value->getString ()
+-    );
++    return m_faces.front ();
++}
+ 
+-    if (m_layerHandle == Scripting::kInvalidLayerHandle) {
+-	sLog.error ("CText: createLayerScript failed for '", m_text.name, "'");
+-    }
++unsigned int CText::computePixelSize () const {
++    return static_cast<unsigned int> (
++	std::clamp (m_text.pointSize->value->getFloat () * kPixelsPerPoint, 1.0f, kMaxPixelSize)
++    );
+ }
+ 
+ void CText::rebuildTextureFrom (const std::string& text) {
+-    // Two-pass rasterization: first measure the bounding box, then rasterize
+-    // every glyph into a single grayscale bitmap. Phase 1 renders one line —
+-    // multi-line wrapping, alignment, and padding come with Phase 2.
+-    //
+-    // Safe to call repeatedly: GL handles (texture, VAO, VBO) are reused when
+-    // already allocated, so dynamic/scripted text can regenerate the glyph
+-    // bitmap every time the rendered string changes without leaking.
+-    FT_GlyphSlot slot = m_ftFace->glyph;
+-
+-    int penX = 0;
+-    int maxAscent = 0;
+-    int maxDescent = 0;
+-
+-    for (unsigned char c : text) {
+-	if (FT_Load_Char (m_ftFace, static_cast<FT_ULong> (c), FT_LOAD_RENDER) != 0) {
++    struct Glyph {
++	FT_Face face;
++	FT_UInt index;
++	int advance;
++    };
++    struct Line {
++	std::vector<Glyph> glyphs;
++	int width = 0;
++    };
++
++    std::vector<Line> lines (1);
++    // glyphs of the current line up to the last place it may break, 0 for none
++    size_t breakAt = 0;
++    const int maxWidth = static_cast<int> (m_text.maxWidth);
++
++    for (const unsigned long character : decodeUtf8 (text)) {
++	if (character == '\n') {
++	    lines.emplace_back ();
++	    breakAt = 0;
++	    continue;
++	}
++	if (character < ' ') {
+ 	    continue;
+ 	}
+-	penX += slot->advance.x >> 6;
+-	maxAscent = std::max (maxAscent, slot->bitmap_top);
+-	maxDescent = std::max (maxDescent, static_cast<int> (slot->bitmap.rows) - slot->bitmap_top);
+-    }
+ 
+-    const int width = std::max (1, penX);
+-    const int height = std::max (1, maxAscent + maxDescent);
+-    std::vector<uint8_t> pixels (static_cast<size_t> (width) * height, 0);
++	FT_Face face = faceFor (character);
++	const FT_UInt index = FT_Get_Char_Index (face, character);
+ 
+-    penX = 0;
+-    for (unsigned char c : text) {
+-	if (FT_Load_Char (m_ftFace, static_cast<FT_ULong> (c), FT_LOAD_RENDER) != 0) {
++	if (FT_Load_Glyph (face, index, FT_LOAD_NO_BITMAP) != 0) {
+ 	    continue;
+ 	}
+ 
+-	const auto& bmp = slot->bitmap;
+-	const int originX = penX + slot->bitmap_left;
+-	const int originY = maxAscent - slot->bitmap_top;
++	const Glyph glyph = { face, index, static_cast<int> (face->glyph->advance.x >> 6) };
++
++	if (breaksAnywhere (character)) {
++	    breakAt = lines.back ().glyphs.size ();
++	}
++
++	if (maxWidth > 0 && breakAt > 0 && character != ' ' && lines.back ().width + glyph.advance > maxWidth) {
++	    Line next;
++	    auto& full = lines.back ();
++
++	    next.glyphs.assign (full.glyphs.begin () + static_cast<std::ptrdiff_t> (breakAt), full.glyphs.end ());
++	    full.glyphs.resize (breakAt);
++
++	    for (const auto& moved : next.glyphs) {
++		next.width += moved.advance;
++	    }
++
++	    full.width -= next.width;
++	    lines.push_back (std::move (next));
++	    breakAt = 0;
++	}
++
++	lines.back ().glyphs.push_back (glyph);
++	lines.back ().width += glyph.advance;
++
++	if (character == ' ' || breaksAnywhere (character)) {
++	    breakAt = lines.back ().glyphs.size ();
++	}
++    }
+ 
+-	for (unsigned int row = 0; row < bmp.rows; ++row) {
+-	    for (unsigned int col = 0; col < bmp.width; ++col) {
+-		const int dstX = originX + static_cast<int> (col);
+-		const int dstY = originY + static_cast<int> (row);
+-		if (dstX < 0 || dstX >= width || dstY < 0 || dstY >= height) {
+-		    continue;
++    if (m_text.maxRows > 0 && lines.size () > static_cast<size_t> (m_text.maxRows)) {
++	lines.resize (m_text.maxRows);
++    }
++
++    GLint limit = 0;
++    glGetIntegerv (GL_MAX_TEXTURE_SIZE, &limit);
++
++    const auto& metrics = m_faces.front ()->size->metrics;
++    const int lineHeight = std::max (1, static_cast<int> (metrics.height >> 6));
++    const glm::ivec2 padding = glm::clamp (glm::ivec2 (m_text.padding), 1, 512);
++    int widest = 0;
++
++    for (const auto& line : lines) {
++	widest = std::max (widest, line.width);
++    }
++
++    const int width = std::min (limit, widest + padding.x * 2);
++    const int height = static_cast<int> (
++	std::min<size_t> (limit, lines.size () * static_cast<size_t> (lineHeight) + static_cast<size_t> (padding.y) * 2)
++    );
++    std::vector<uint8_t> pixels (static_cast<size_t> (width) * height, 0);
++    int baseline = padding.y + static_cast<int> (metrics.ascender >> 6);
++
++    // some fonts ask for a big gap below each line, without this the text sits half a gap too high
++    if (m_text.verticalalign != "top" && m_text.verticalalign != "bottom") {
++	baseline += std::max (0, lineHeight - static_cast<int> ((metrics.ascender - metrics.descender) >> 6)) / 2;
++    }
++
++    for (const auto& line : lines) {
++	const int room = widest - line.width;
++	int penX = padding.x + (m_text.alignment == "left" ? 0 : m_text.alignment == "right" ? room : room / 2);
++
++	for (const auto& glyph : line.glyphs) {
++	    if (FT_Load_Glyph (glyph.face, glyph.index, FT_LOAD_RENDER | FT_LOAD_NO_BITMAP) == 0) {
++		FT_GlyphSlot slot = glyph.face->glyph;
++		const auto& bmp = slot->bitmap;
++
++		for (int row = 0; row < static_cast<int> (bmp.rows); ++row) {
++		    const int y = baseline - slot->bitmap_top + row;
++
++		    for (int col = 0; col < static_cast<int> (bmp.width); ++col) {
++			const int x = penX + slot->bitmap_left + col;
++
++			if (x >= 0 && x < width && y >= 0 && y < height) {
++			    auto& pixel = pixels[static_cast<size_t> (y) * width + x];
++			    pixel = std::max (pixel, bmp.buffer[row * bmp.pitch + col]);
++			}
++		    }
+ 		}
+-		pixels[static_cast<size_t> (dstY) * width + dstX] = bmp.buffer[row * bmp.pitch + col];
+ 	    }
++
++	    penX += glyph.advance;
+ 	}
+ 
+-	penX += slot->advance.x >> 6;
++	baseline += lineHeight;
+     }
+ 
+     const bool firstUpload = (m_texture == 0);
+@@ -286,8 +408,9 @@ void CText::rebuildTextureFrom (const std::string& text) {
+     glBindTexture (GL_TEXTURE_2D, m_texture);
+     glPixelStorei (GL_UNPACK_ALIGNMENT, 1);
+     glTexImage2D (GL_TEXTURE_2D, 0, GL_RED, width, height, 0, GL_RED, GL_UNSIGNED_BYTE, pixels.data ());
++    glGenerateMipmap (GL_TEXTURE_2D);
+     if (firstUpload) {
+-	glTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
++	glTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
+ 	glTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+ 	glTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+ 	glTexParameteri (GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+@@ -337,18 +460,20 @@ void CText::buildShader () {
+ }
+ 
+ void CText::uploadQuadVertices () {
+-    // Quad centered at the origin, sized in pixels. Scene-space placement is
+-    // done via the model matrix using the object's origin/scale. VBO contents
+-    // are re-uploaded whenever the glyph bitmap is rebuilt so the quad always
+-    // matches the current texture dimensions.
+-    const float hx = m_quadSize.x * 0.5f;
+-    const float hy = m_quadSize.y * 0.5f;
+-    // With vflip=true (Wayland/GLFW), GL y- = screen top. So the quad bottom (y=-hy,
+-    // lower GL y) appears at screen top. UV.v=0 here = FT glyph top → shows at screen top ✓
++    // The object's origin is where the text starts, ends or has its middle, depending on the alignment.
++    // y grows downwards here, the same way the glyph rows do.
++    const glm::vec2 padding = glm::clamp (m_text.padding, 1.0f, 512.0f);
++    const auto start = [] (const bool first, const bool last, const float size, const float space) {
++	return first ? -space : last ? space - size : size * -0.5f;
++    };
++    const float left = start (m_text.alignment == "left", m_text.alignment == "right", m_quadSize.x, padding.x);
++    const float top = start (m_text.verticalalign == "top", m_text.verticalalign == "bottom", m_quadSize.y, padding.y);
++    const float right = left + m_quadSize.x;
++    const float bottom = top + m_quadSize.y;
+     const float verts[] = {
+ 	// pos        // uv
+-	-hx, -hy, 0.0f, 0.0f, hx, -hy, 1.0f, 0.0f, hx,  hy, 1.0f, 1.0f,
+-	-hx, -hy, 0.0f, 0.0f, hx, hy,  1.0f, 1.0f, -hx, hy, 0.0f, 1.0f,
++	left, top, 0.0f, 0.0f, right, top,    1.0f, 0.0f, right, bottom, 1.0f, 1.0f,
++	left, top, 0.0f, 0.0f, right, bottom, 1.0f, 1.0f, left,  bottom, 0.0f, 1.0f,
+     };
+ 
+     const bool firstUpload = (m_vao == 0);
+@@ -382,47 +507,33 @@ void CText::render () {
+     std::string str = "Text " + this->getObject ().name + " (" + std::to_string (this->getObject ().id) + ")";
+     glPushDebugGroup (GL_DEBUG_SOURCE_APPLICATION, 0, -1, str.c_str ());
+ #endif /* DEBUG */
+-    std::string renderedText = m_lastRenderedText;
+-    if (m_layerHandle != Scripting::kInvalidLayerHandle) {
+-	auto& se = this->getScene ().getScriptEngine ();
+-	se.tickLayer (
+-	    m_layerHandle, static_cast<double> (getScene ().getTime ()),
+-	    static_cast<double> (getScene ().getDeltaTime ()), static_cast<double> (getScene ().getFps ())
+-	);
+-	const std::string current = se.layerText (m_layerHandle);
+-	renderedText = current.empty () ? std::string (" ") : current;
+-    }
++    const std::string text = currentText ();
++    const unsigned int pixelSize = computePixelSize ();
+ 
+-    const unsigned int pixelSize = computeEffectivePixelSize ();
+     if (pixelSize != m_lastPixelSize) {
+ 	m_lastPixelSize = pixelSize;
+-	FT_Set_Pixel_Sizes (m_ftFace, 0, static_cast<FT_UInt> (m_lastPixelSize));
+-	rebuildTextureFrom (renderedText);
+-    } else if (renderedText != m_lastRenderedText) {
+-	rebuildTextureFrom (renderedText);
++
++	for (FT_Face face : m_faces) {
++	    FT_Set_Pixel_Sizes (face, 0, pixelSize);
++	}
++
++	rebuildTextureFrom (text);
++    } else if (text != m_lastRenderedText) {
++	rebuildTextureFrom (text);
+     }
+ 
+     const glm::vec4 color = m_text.color->value->getVec4 ();
+     const float alpha = m_text.alpha->value->getFloat ();
+-    const glm::vec3 scale = m_text.scale->value->getVec3 ();
+-    const glm::vec3 origin = m_text.origin->value->getVec3 ();
+-
+-    // WE uses a Y-down coordinate system (origin at top-left, y increases downward).
+-    // The final FBO is presented to screen with vflip=true on Wayland/GLFW, which maps
+-    // GL y- to screen top and GL y+ to screen bottom. This effectively inverts Y again,
+-    // so we need: gl_y = origin.y - scene_h/2  (not the CImage-style scene_h/2 - origin.y).
+-    // CImage pre-compensates for X11 (no vflip) and gets corrected by the Wayland vflip.
+-    // CText renders with direct vflip-aware coordinates.
+-    const float scene_w = getScene ().getCamera ().getWidth ();
+-    const float scene_h = getScene ().getCamera ().getHeight ();
+-    const glm::vec3 gl_origin = {
+-	origin.x - scene_w * 0.5f,
+-	origin.y - scene_h * 0.5f,
+-	origin.z,
++    const auto transform = CImage::resolveTransform (getScene (), m_text);
++    const glm::vec3 position = {
++	transform.origin.x - getScene ().getCamera ().getWidth () * 0.5f,
++	getScene ().getCamera ().getHeight () * 0.5f - transform.origin.y,
++	transform.origin.z,
+     };
+ 
+-    glm::mat4 model = glm::translate (glm::mat4 (1.0f), gl_origin);
+-    model = glm::scale (model, scale);
++    glm::mat4 model = glm::translate (glm::mat4 (1.0f), position);
++    model = glm::rotate (model, -transform.angle, glm::vec3 (0.0f, 0.0f, 1.0f));
++    model = glm::scale (model, transform.scale);
+ 
+     const glm::mat4 mvp = getScene ().getCamera ().getProjection () * getScene ().getCamera ().getLookAt () * model;
+ 
+diff --git a/src/WallpaperEngine/Render/Objects/CText.h b/src/WallpaperEngine/Render/Objects/CText.h
+index 06c413f07..6bf0d18a4 100644
+--- a/src/WallpaperEngine/Render/Objects/CText.h
++++ b/src/WallpaperEngine/Render/Objects/CText.h
+@@ -1,5 +1,6 @@
+ #pragma once
+ 
++#include <set>
+ #include <string>
+ #include <vector>
+ 
+@@ -25,17 +26,7 @@ namespace WallpaperEngine::Render::Objects {
+ using namespace WallpaperEngine::Data::Model;
+ 
+ /**
+- * Phase 1 text renderer.
+- *
+- * Renders static text objects as a single FreeType-rasterized RGBA texture
+- * drawn on a textured quad with its own minimal GLSL shader. Does NOT go
+- * through CRenderable / materials / passes — Phase 1 does not need effects.
+- *
+- * Phase 2 (scripted/dynamic text, alignment from properties, effect passes)
+- * is intentionally not implemented here. When the scene provides a dynamic
+- * `text: { script: "..." }` object this class captures the script source in
+- * the data model but renders an empty string — the Wallpaper Engine JS
+- * runtime required to evaluate it is out of scope for Phase 1.
++ * Draws a text object as one textured quad with its own small shader. Effects on the text are not drawn.
+  */
+ class CText final : virtual public CObject, public Scripting::ScriptableObject {
+ public:
+@@ -56,17 +47,19 @@ private:
+     // setup() helpers (kept small to keep the setup flow linear).
+     bool initFreeType ();
+     bool loadEmbeddedFont ();
+-    bool loadSystemFont ();
+-    unsigned int computeEffectivePixelSize () const;
+-    void initScriptLayer ();
++    bool loadSystemFont (unsigned long character);
++    FT_Face faceFor (unsigned long character);
++    unsigned int computePixelSize () const;
++    std::string currentText () const;
+ 
+     const Text& m_text;
+     std::string m_lastRenderedText;
+     unsigned int m_lastPixelSize = 0;
+-    Scripting::ScriptLayerHandle m_layerHandle = Scripting::kInvalidLayerHandle;
+ 
+     FT_Library m_ftLibrary = nullptr;
+-    FT_Face m_ftFace = nullptr;
++    // the wallpaper's font first, then system fonts for the characters it does not have
++    std::vector<FT_Face> m_faces;
++    std::set<unsigned long> m_searched;
+     std::vector<uint8_t> m_fontData;
+ 
+     GLuint m_texture = 0;
+diff --git a/src/WallpaperEngine/Render/Objects/Effects/CPass.cpp b/src/WallpaperEngine/Render/Objects/Effects/CPass.cpp
+index e93c29379..cbe73fb18 100644
+--- a/src/WallpaperEngine/Render/Objects/Effects/CPass.cpp
++++ b/src/WallpaperEngine/Render/Objects/Effects/CPass.cpp
+@@ -700,6 +700,11 @@ void CPass::setupTextureUniforms () {
+     // but for now just set first vertex's textures
+     // and then try with fragment's and override any existing
+     for (const auto& [index, textureName] : this->m_shader->getVertex ().getTextures ()) {
++	// the first slot always holds the picture that is being drawn, whatever default the shader gives
++	if (index == 0) {
++	    continue;
++	}
++
+ 	try {
+ 	    auto texture = textureName.find ("_rt_") == 0 || textureName.find ("_alias_") == 0
+ 		? this->resolveFBO (textureName)
+@@ -716,6 +721,10 @@ void CPass::setupTextureUniforms () {
+     }
+ 
+     for (const auto& [index, textureName] : this->m_shader->getFragment ().getTextures ()) {
++	if (index == 0) {
++	    continue;
++	}
++
+ 	try {
+ 	    auto texture = textureName.find ("_rt_") == 0 || textureName.find ("_alias_") == 0
+ 		? this->resolveFBO (textureName)
+diff --git a/src/WallpaperEngine/Render/Shaders/ShaderUnit.cpp b/src/WallpaperEngine/Render/Shaders/ShaderUnit.cpp
+index fcc03fcd1..02a2e77f6 100644
+--- a/src/WallpaperEngine/Render/Shaders/ShaderUnit.cpp
++++ b/src/WallpaperEngine/Render/Shaders/ShaderUnit.cpp
+@@ -6,6 +6,7 @@
+ #include <stack>
+ #include <string>
+ #include <utility>
++#include <vector>
+ 
+ #include "GLSLContext.h"
+ #include "WallpaperEngine/Assets/AssetLoadException.h"
+@@ -21,6 +22,7 @@
+ 
+ #define SHADER_HEADER(filename)                                                                                        \
+     "#version 330\n"                                                                                                   \
++    "#extension GL_ARB_shading_language_420pack : enable\n"                                                            \
+     "// ======================================================\n"                                                      \
+     "// Processed shader "                                                                                             \
+ 	+ filename                                                                                                     \
+@@ -78,6 +80,7 @@ void ShaderUnit::preprocess () {
+     this->m_preprocessed = this->m_content;
+     this->m_includes = "";
+ 
++    this->dropStrayEndifs ();
+     this->preprocessIncludes ();
+     this->preprocessRequires ();
+     this->preprocessVariables ();
+@@ -133,6 +136,63 @@ void ShaderUnit::preprocessVariables () {
+     }
+ }
+ 
++// Wallpaper Engine ignores an #endif that closes nothing, some popular effects ship with one.
++void ShaderUnit::dropStrayEndifs () {
++    int open = 0;
++
++    for (size_t start = 0; start < this->m_preprocessed.size ();) {
++	const size_t first = this->m_preprocessed.find_first_not_of (" \t", start);
++
++	if (first == std::string::npos) {
++	    break;
++	}
++
++	if (this->m_preprocessed.compare (first, 3, "#if") == 0) {
++	    ++open;
++	} else if (this->m_preprocessed.compare (first, 6, "#endif") == 0) {
++	    if (open == 0) {
++		this->m_preprocessed.replace (first, 2, "//");
++	    } else {
++		--open;
++	    }
++	}
++
++	const size_t end = this->m_preprocessed.find ('\n', first);
++	start = end == std::string::npos ? end : end + 1;
++    }
++}
++
++// Includes are hoisted away from their #include line, so replay the conditional branches that enclosed it.
++// Each open level keeps its directive lines (#if, #elif, #else) so the hoisted copy lands in the same branch.
++static std::vector<std::string> enclosingConditionals (const std::string& source, size_t position) {
++    std::vector<std::string> levels;
++    size_t lineStart = 0;
++
++    while (lineStart < position) {
++	size_t lineEnd = source.find ('\n', lineStart);
++	if (lineEnd == std::string::npos || lineEnd > position) {
++	    lineEnd = position;
++	}
++
++	const size_t first = source.find_first_not_of (" \t", lineStart);
++	if (first < lineEnd && source[first] == '#') {
++	    const std::string line = source.substr (first, lineEnd - first);
++
++	    if (line.rfind ("#if", 0) == 0) {
++		levels.push_back (line + "\n");
++	    } else if ((line.rfind ("#elif", 0) == 0 || line.rfind ("#else", 0) == 0) && !levels.empty ()) {
++		levels.back () += line + "\n";
++	    } else if (line.rfind ("#endif", 0) == 0 && !levels.empty ()) {
++		levels.pop_back ();
++	    }
++	}
++
++	lineStart = lineEnd + 1;
++    }
++
++    return levels;
++}
++
+ void ShaderUnit::preprocessIncludes () {
+     size_t start = 0, end = 0;
+     // prepare the include content
+@@ -145,8 +205,13 @@ void ShaderUnit::preprocessIncludes () {
+ 	// some includes might not be present
+ 	// and that should not be treated as an error mainly because these could come from
+ 	// commented out content
++	const std::vector<std::string> conditionals = enclosingConditionals (this->m_preprocessed, start);
+ 	std::string content;
+ 
++	for (const auto& conditional : conditionals) {
++	    content += conditional;
++	}
++
+ 	try {
+ 	    content += "// begin of include from file ";
+ 	    content += filename;
+@@ -161,6 +226,10 @@ void ShaderUnit::preprocessIncludes () {
+ 	    content += " but was not found\n";
+ 	}
+ 
++	for (size_t i = 0; i < conditionals.size (); i++) {
++	    content += "#endif\n";
++	}
++
+ 	// replace the first two letters with a comment so the filelength doesn't change
+ 	this->m_preprocessed = this->m_preprocessed.replace (start, 2, "//");
+ 
+@@ -439,6 +508,35 @@ std::string ShaderUnit::applyFragmentTexCoordCompatibility (std::string source)
+     return source;
+ }
+ 
++// HLSL lets a pixel shader write to its inputs, GLSL does not: those get a copy to work on.
++std::string ShaderUnit::applyWritableVaryings (std::string source) const {
++    if (this->m_type != GLSLContext::UnitType_Fragment) {
++	return source;
++    }
++
++    const std::regex declaration (R"(\bvarying\s+(\w+)\s+(\w+)\s*;)");
++    std::string result;
++    std::smatch match;
++
++    while (std::regex_search (source, match, declaration)) {
++	const std::string type = match[1].str ();
++	const std::string name = match[2].str ();
++	const std::string rest = match.suffix ().str ();
++	const std::regex write ("\\b" + name + R"((\.\w+)?\s*([-+*/]?=[^=]|\+\+|--))");
++
++	result += match.prefix ().str () + match.str ();
++
++	if (std::regex_search (rest, write)) {
++	    result += "\n" + type + " " + name + "_writable = " + name + ";\n#define " + name + " " + name
++		+ "_writable\n";
++	}
++
++	source = rest;
++    }
++
++    return result + source;
++}
++
+ void ShaderUnit::parseComboConfiguration (const std::string& content, const int defaultValue) {
+     // TODO: SUPPORT REQUIRES SO WE PROPERLY FOLLOW THE REQUIRED CHAIN
+     JSON data;
+@@ -713,9 +811,16 @@ const std::string& ShaderUnit::compile () {
+ 	}
+     }
+ 
++    // some shaders bring the function themselves
++    if (std::regex_search (this->m_preprocessed, std::regex (R"(\bfloat\s+log10\s*\()"))) {
++	this->m_final += "#undef log10\n";
++    }
++
+     // this should be the rest of the shader
+     this->m_final
+-	+= this->applyFragmentTexCoordCompatibility (this->applyLinkedVaryingCompatibility (this->m_preprocessed));
++	+= this->applyWritableVaryings (
++	    this->applyFragmentTexCoordCompatibility (this->applyLinkedVaryingCompatibility (this->m_preprocessed))
++	);
+ 
+     // the pass itself handles shader compilation, the unit doesn't have enough information for this step
+     return this->m_final;
+diff --git a/src/WallpaperEngine/Render/Shaders/ShaderUnit.h b/src/WallpaperEngine/Render/Shaders/ShaderUnit.h
+index 0a5d5d649..10a6d43ee 100644
+--- a/src/WallpaperEngine/Render/Shaders/ShaderUnit.h
++++ b/src/WallpaperEngine/Render/Shaders/ShaderUnit.h
+@@ -104,6 +104,8 @@ private:
+      * Adjusts fragment shaders that use wide texture coordinates as vec2 values in Wallpaper Engine effects.
+      */
+     [[nodiscard]] std::string applyFragmentTexCoordCompatibility (std::string source) const;
++    [[nodiscard]] std::string applyWritableVaryings (std::string source) const;
++    void dropStrayEndifs ();
+ 
+     /**
+      * Parses a COMBO value to add the proper define to the code
+diff --git a/src/WallpaperEngine/Render/Wallpapers/CScene.cpp b/src/WallpaperEngine/Render/Wallpapers/CScene.cpp
+index ab63d78e3..e833d550b 100644
+--- a/src/WallpaperEngine/Render/Wallpapers/CScene.cpp
++++ b/src/WallpaperEngine/Render/Wallpapers/CScene.cpp
+@@ -21,6 +21,7 @@ using namespace WallpaperEngine::Render;
+ using namespace WallpaperEngine::Data::Model;
+ using namespace WallpaperEngine::Data::Parsers;
+ using namespace WallpaperEngine::Render::Wallpapers;
++using namespace WallpaperEngine::Scripting;
+ 
+ CScene::CScene (
+     const Wallpaper& wallpaper, RenderContext& context, AudioContext& audioContext,
+@@ -85,6 +86,20 @@ CScene::CScene (
+     );
+     this->alias ("_alias_lightCookie", "_rt_shadowAtlas");
+ 
++    // the Dec 2026 asset shaders (genericparticle, genericimage4, billboard4, ...) declare a
++    // sampler defaulting to _rt_FullDepthBuffer no matter if the combo that uses it is enabled,
++    // so every particle pass errors on a missing FBO without it. There is no scene depth to put
++    // in it: cleared to white so samplers read "far away" and layers render at full opacity,
++    // which is what pre-Dec-2026 assets did. shortcut: no real depth pre-pass, upgrade if a
++    // wallpaper ever needs true soft-particle depth fading
++    const auto fullDepthBuffer = this->create (
++	"_rt_FullDepthBuffer", TextureFormat_ARGB8888, TextureFlags_ClampUVs, 1.0, { sceneWidth, sceneHeight },
++	{ sceneWidth, sceneHeight }
++    );
++    glBindFramebuffer (GL_FRAMEBUFFER, fullDepthBuffer->getFramebuffer ());
++    glClearColor (1.0f, 1.0f, 1.0f, 1.0f);
++    glClear (GL_COLOR_BUFFER_BIT);
++
+     // set clear color
+     const glm::vec3 clearColor = scene->colors.clear->value->getVec3 ();
+ 
+@@ -178,6 +193,58 @@ CScene::~CScene () {
+     this->m_objects.clear ();
+ }
+ 
++ScriptableObject* CScene::addLayer (const std::string& image) {
++    constexpr size_t kMaxScriptLayers = 1024;
++    // the bloom image is -1
++    const int id = -2 - static_cast<int> (this->m_scriptLayers.size ());
++
++    if (this->m_scriptLayers.size () >= kMaxScriptLayers) {
++	return nullptr;
++    }
++
++    const JSON layer = { { "image", image },	   { "name", "" },	    { "id", id },	   { "visible", true },
++			 { "scale", "1.0 1.0 1.0" }, { "angles", "0.0 0.0 0.0" }, { "origin", "0.0 0.0 0.0" } };
++
++    this->m_scriptLayers.push_back (ObjectParser::parse (layer, this->getScene ().project));
++
++    CObject* object = this->createObject (*this->m_scriptLayers.back ());
++
++    if (object == nullptr || !object->is<ScriptableObject> ()) {
++	return nullptr;
++    }
++
++    this->m_objectsByRenderOrder.push_back (object);
++    this->moveLayer (*object, static_cast<int> (this->m_objectsByRenderOrder.size ()));
++
++    return object->as<ScriptableObject> ();
++}
++
++void CScene::moveLayer (const CObject& layer, const int index) {
++    auto& order = this->m_objectsByRenderOrder;
++    const auto it = std::ranges::find (order, &layer);
++
++    if (it == order.end ()) {
++	return;
++    }
++
++    CObject* object = *it;
++    order.erase (it);
++
++    // bloom works on the finished picture, so it stays last
++    const bool bloom = !order.empty () && order.back () == this->m_bloomObject;
++    const int last = static_cast<int> (order.size ()) - (bloom ? 1 : 0);
++
++    order.insert (order.begin () + std::clamp (index, 0, last), object);
++}
++
++int CScene::getLayerIndex (const CObject& layer) const {
++    const auto it = std::ranges::find (this->m_objectsByRenderOrder, &layer);
++
++    return it == this->m_objectsByRenderOrder.end ()
++	? -1
++	: static_cast<int> (std::distance (this->m_objectsByRenderOrder.begin (), it));
++}
++
+ Render::CObject* CScene::createObject (const Object& object) {
+     Render::CObject* renderObject = nullptr;
+ 
+diff --git a/src/WallpaperEngine/Render/Wallpapers/CScene.h b/src/WallpaperEngine/Render/Wallpapers/CScene.h
+index 9e12f3f23..0817a12b0 100644
+--- a/src/WallpaperEngine/Render/Wallpapers/CScene.h
++++ b/src/WallpaperEngine/Render/Wallpapers/CScene.h
+@@ -45,6 +45,11 @@ public:
+     [[nodiscard]] const std::vector<CObject*>& getObjectsByRenderOrder () const;
+     [[nodiscard]] const CObject* getObject (int id) const;
+ 
++    // What scripts do through thisScene.
++    Scripting::ScriptableObject* addLayer (const std::string& image);
++    void moveLayer (const CObject& layer, int index);
++    [[nodiscard]] int getLayerIndex (const CObject& layer) const;
++
+ protected:
+     void renderFrame (const glm::ivec4& viewport) override;
+     void updateMouse (const glm::ivec4& viewport);
+@@ -59,6 +64,7 @@ private:
+     std::unique_ptr<Scripting::ScriptEngine> m_scriptEngine;
+     std::unique_ptr<Camera> m_camera;
+     ObjectUniquePtr m_bloomObjectData;
++    std::vector<ObjectUniquePtr> m_scriptLayers = {};
+     CObject* m_bloomObject = nullptr;
+     std::map<int, CObject*> m_objects = {};
+     std::vector<CObject*> m_objectsByRenderOrder = {};
+diff --git a/src/WallpaperEngine/Scripting/Adapters/ScriptableObjectAdapter.cpp b/src/WallpaperEngine/Scripting/Adapters/ScriptableObjectAdapter.cpp
+index ced542bde..eded33f8f 100644
+--- a/src/WallpaperEngine/Scripting/Adapters/ScriptableObjectAdapter.cpp
++++ b/src/WallpaperEngine/Scripting/Adapters/ScriptableObjectAdapter.cpp
+@@ -1,5 +1,6 @@
+ #include "ScriptableObjectAdapter.h"
+ 
++#include <cstring>
+ #include <utility>
+ 
+ #include "WallpaperEngine/Data/Utils/ScopeGuard.h"
+@@ -20,6 +21,28 @@ struct OpaqueScriptableObjectAdapter {
+ 
+ void scriptableobject_finalizer (JSRuntime* rt, JSValueConst val);
+ 
++JSValue scriptableobject_get_parent (JSContext* ctx, JSValueConst this_val, int argc, JSValueConst* argv) {
++    JSClassID classId = 0;
++    auto* container = static_cast<OpaqueScriptableObjectAdapter*> (JS_GetAnyOpaque (this_val, &classId));
++
++    if (!container || container->magic != SCRIPTABLE_OPAQUE_MAGIC) {
++	return JS_UNDEFINED;
++    }
++
++    const auto& parent = container->object.getObject ().parent;
++    const auto* object = parent.has_value () ? container->object.getScene ().getObject (*parent) : nullptr;
++
++    if (object == nullptr || !object->is<WallpaperEngine::Scripting::ScriptableObject> ()) {
++	return JS_UNDEFINED;
++    }
++
++    return container->adapter.instantiate (
++	const_cast<WallpaperEngine::Scripting::ScriptableObject&> (
++	    *object->as<WallpaperEngine::Scripting::ScriptableObject> ()
++	)
++    );
++}
++
+ JSValue scriptableobject_property_get (JSContext* ctx, JSValueConst obj_val, JSAtom atom, JSValueConst receiver) {
+     JSClassID classId = 0;
+ 
+@@ -37,14 +60,24 @@ JSValue scriptableobject_property_get (JSContext* ctx, JSValueConst obj_val, JSA
+ 
+     ScopeGuard guard ([=] { JS_FreeCString (ctx, name); });
+ 
+-    try {
+-	// find the property inside, otherwise return undefined
+-	auto& property = container->object.getProperty (name);
++    const auto& properties = container->object.getProperties ();
+ 
+-	return container->adapter.getEngine ().dynamicToJs (property);
+-    } catch (const std::exception& e) {
+-	return JS_UNDEFINED;
++    if (const auto it = properties.find (name); it != properties.end ()) {
++	return container->adapter.getEngine ().dynamicToJs (it->second.value);
++    }
++
++    if (strcmp (name, "name") == 0) {
++	return JS_NewString (ctx, container->object.getObject ().name.c_str ());
+     }
++
++    if (strcmp (name, "getParent") == 0) {
++	return JS_NewCFunction (ctx, scriptableobject_get_parent, name, 0);
++    }
++
++    // anything else is what the script itself put there
++    JSPropertyDescriptor own;
++
++    return JS_GetOwnProperty (ctx, &own, obj_val, atom) == 1 ? own.value : JS_UNDEFINED;
+ }
+ 
+ int scriptableobject_property_set (
+@@ -64,11 +97,32 @@ int scriptableobject_property_set (
+ 	return -1;
+     }
+ 
+-    return 0;
++    ScopeGuard guard ([=] { JS_FreeCString (ctx, name); });
++
++    const auto& properties = container->object.getProperties ();
++    const auto it = properties.find (name);
++
++    if (it == properties.end ()) {
++	return JS_DefinePropertyValue (ctx, obj_val, atom, JS_DupValue (ctx, val), JS_PROP_C_W_E);
++    }
++
++    try {
++	container->adapter.getEngine ().jsToDynamic (val, it->second.value);
++    } catch (const std::exception&) {
++	JS_ThrowTypeError (ctx, "unsupported value for %s", name);
++	return -1;
++    }
++
++    return 1;
+ }
+ 
+ ScriptableObjectAdapter::ScriptableObjectAdapter (ScriptEngine& engine, std::string name) :
+-    ObjectAdapter (engine), m_exoticMethods (), m_name (std::move (name)) {
++    ObjectAdapter (engine),
++    m_exoticMethods ({
++	.get_property = scriptableobject_property_get,
++	.set_property = scriptableobject_property_set,
++    }),
++    m_name (std::move (name)) {
+     this->registerType (
+ 	{
+ 	    .class_name = m_name.c_str (),
+@@ -88,6 +142,12 @@ JSValue ScriptableObjectAdapter::instantiate (ScriptableObject& object) {
+     return result;
+ }
+ 
++WallpaperEngine::Scripting::ScriptableObject* ScriptableObjectAdapter::find (JSValueConst value) const {
++    auto* container = static_cast<OpaqueScriptableObjectAdapter*> (JS_GetOpaque (value, this->m_classId));
++
++    return container == nullptr ? nullptr : &container->object;
++}
++
+ void scriptableobject_finalizer (JSRuntime* rt, JSValueConst val) {
+     JSClassID classId = 0;
+ 
+diff --git a/src/WallpaperEngine/Scripting/Adapters/ScriptableObjectAdapter.h b/src/WallpaperEngine/Scripting/Adapters/ScriptableObjectAdapter.h
+index ea8bc32a2..933d82311 100644
+--- a/src/WallpaperEngine/Scripting/Adapters/ScriptableObjectAdapter.h
++++ b/src/WallpaperEngine/Scripting/Adapters/ScriptableObjectAdapter.h
+@@ -8,6 +8,7 @@ public:
+     explicit ScriptableObjectAdapter (ScriptEngine& engine, std::string name);
+ 
+     JSValue instantiate (ScriptableObject& object) override;
++    [[nodiscard]] ScriptableObject* find (JSValueConst value) const;
+     JSValue instantiate (Data::Model::DynamicValue& value) override;
+ 
+ private:
+diff --git a/src/WallpaperEngine/Scripting/ConsoleObject.cpp b/src/WallpaperEngine/Scripting/ConsoleObject.cpp
+index bdb223417..a8b134fc6 100644
+--- a/src/WallpaperEngine/Scripting/ConsoleObject.cpp
++++ b/src/WallpaperEngine/Scripting/ConsoleObject.cpp
+@@ -58,11 +58,11 @@ ConsoleObject::ConsoleObject (ScriptEngine& engine, Render::Wallpapers::CScene&
+     JS_SetOpaque (this->m_instance, this);
+     JS_DefinePropertyValueStr (
+ 	this->m_engine.getContext (), this->m_instance, "log",
+-	JS_NewCFunction (this->m_engine.getContext (), console_log, "log", 1), JS_PROP_ENUMERABLE
++	JS_NewCFunction (this->m_engine.getContext (), console_log, "log", 1), JS_PROP_C_W_E
+     );
+     JS_DefinePropertyValueStr (
+ 	this->m_engine.getContext (), this->m_instance, "error",
+-	JS_NewCFunction (this->m_engine.getContext (), console_error, "error", 1), JS_PROP_ENUMERABLE
++	JS_NewCFunction (this->m_engine.getContext (), console_error, "error", 1), JS_PROP_C_W_E
+     );
+ }
+ 
+diff --git a/src/WallpaperEngine/Scripting/EngineObject.cpp b/src/WallpaperEngine/Scripting/EngineObject.cpp
+index b8399fa59..f9ce06893 100644
+--- a/src/WallpaperEngine/Scripting/EngineObject.cpp
++++ b/src/WallpaperEngine/Scripting/EngineObject.cpp
+@@ -1,7 +1,11 @@
+ #include "EngineObject.h"
+ #include "ScriptEngine.h"
++#include "WallpaperEngine/Audio/AudioContext.h"
++#include "WallpaperEngine/Data/Model/Property.h"
+ #include "WallpaperEngine/Logging/Log.h"
++#include "WallpaperEngine/Render/Wallpapers/CScene.h"
+ 
++#include <cstring>
+ #include <ranges>
+ 
+ using namespace WallpaperEngine::Scripting;
+@@ -31,13 +35,39 @@ JSValue engine_get_daytime (JSContext* ctx, JSValueConst this_val, int argc, JSV
+     return JS_NewFloat64 (ctx, g_Daytime);
+ }
+ 
++JSValue engine_get_canvas_size (JSContext* ctx, JSValueConst this_val, int argc, JSValueConst* argv, int magic) {
++    const auto it = engineInstances.find (magic);
++
++    if (it == engineInstances.end ()) {
++	return JS_UNDEFINED;
++    }
++
++    const auto& scene = it->second.getScene ();
++
++    return it->second.getEngine ().newVector (2, glm::vec4 (scene.getWidth (), scene.getHeight (), 0.0f, 0.0f));
++}
++
++JSValue engine_get_user_properties (JSContext* ctx, JSValueConst this_val, int argc, JSValueConst* argv, int magic) {
++    const auto it = engineInstances.find (magic);
++
++    if (it == engineInstances.end ()) {
++	return JS_UNDEFINED;
++    }
++
++    JSValue result = JS_NewObject (ctx);
++
++    for (const auto& [name, property] : it->second.getScene ().getScene ().project.properties) {
++	if (property) {
++	    JS_SetPropertyStr (ctx, result, name.c_str (), it->second.getEngine ().dynamicToJs (*property));
++	}
++    }
++
++    return result;
++}
++
+ JSValue engine_stop_interval (
+     JSContext* ctx, JSValueConst this_val, int argc, JSValueConst* argv, int magic, JSValueConst* func_data
+ ) {
+-    if (argc != 1) {
+-	return JS_EXCEPTION;
+-    }
+-
+     const auto it = engineInstances.find (magic);
+ 
+     if (it == engineInstances.end ()) {
+@@ -46,7 +76,7 @@ JSValue engine_stop_interval (
+ 
+     int id = 0;
+ 
+-    JS_ToInt32 (ctx, &id, argv[0]);
++    JS_ToInt32 (ctx, &id, func_data[0]);
+ 
+     it->second.clearInterval (id);
+ 
+@@ -56,10 +86,6 @@ JSValue engine_stop_interval (
+ JSValue engine_stop_timeout (
+     JSContext* ctx, JSValueConst this_val, int argc, JSValueConst* argv, int magic, JSValueConst* func_data
+ ) {
+-    if (argc != 1) {
+-	return JS_EXCEPTION;
+-    }
+-
+     const auto it = engineInstances.find (magic);
+ 
+     if (it == engineInstances.end ()) {
+@@ -68,7 +94,7 @@ JSValue engine_stop_timeout (
+ 
+     int id = 0;
+ 
+-    JS_ToInt32 (ctx, &id, argv[0]);
++    JS_ToInt32 (ctx, &id, func_data[0]);
+ 
+     it->second.clearTimeout (id);
+ 
+@@ -98,11 +124,11 @@ JSValue engine_set_interval (JSContext* ctx, JSValueConst this_val, int argc, JS
+ 	return JS_EXCEPTION;
+     }
+ 
+-    int id = it->second.reserveNextIntervalId (function, delay);
++    int id = it->second.reserveNextIntervalId (JS_DupValue (ctx, function), delay);
+ 
+     JSValue args[] = { JS_NewInt32 (ctx, id) };
+ 
+-    return JS_NewCFunctionData (ctx, engine_stop_interval, 2, magic, 1, args);
++    return JS_NewCFunctionData (ctx, engine_stop_interval, 0, magic, 1, args);
+ }
+ 
+ JSValue engine_set_timeout (JSContext* ctx, JSValueConst this_val, int argc, JSValueConst* argv, int magic) {
+@@ -128,15 +154,28 @@ JSValue engine_set_timeout (JSContext* ctx, JSValueConst this_val, int argc, JSV
+ 	return JS_EXCEPTION;
+     }
+ 
+-    int id = it->second.reserveNextTimeoutId (function, delay);
++    int id = it->second.reserveNextTimeoutId (JS_DupValue (ctx, function), delay);
+ 
+     JSValue args[] = { JS_NewInt32 (ctx, id) };
+ 
+-    return JS_NewCFunctionData (ctx, engine_stop_timeout, 2, magic, 1, args);
++    return JS_NewCFunctionData (ctx, engine_stop_timeout, 0, magic, 1, args);
++}
++
++// https://docs.wallpaperengine.io/en/scenescript/reference/class/IEngine.html registerAudioBuffers
++JSValue engine_register_audio_buffers (JSContext* ctx, JSValueConst this_val, int argc, JSValueConst* argv, int magic) {
++    const auto it = engineInstances.find (magic);
++    int resolution = 0;
++
++    if (it == engineInstances.end () || argc < 1 || JS_ToInt32 (ctx, &resolution, argv[0]) < 0) {
++	return JS_ThrowTypeError (ctx, "registerAudioBuffers needs a resolution of 16, 32 or 64");
++    }
++
++    return it->second.audioBuffers (resolution);
+ }
+ 
+ EngineObject::EngineObject (ScriptEngine& engine, Render::Wallpapers::CScene& scene) :
+     m_scene (scene), m_engine (engine), m_instanceId (++EngineInstanceId), m_classId (0) {
++    engineInstances.emplace (this->m_instanceId, *this);
+     this->m_definition = { .class_name = "IEngine" };
+     JS_NewClassID (this->m_engine.getRuntime (), &this->m_classId);
+     JS_NewClass (this->m_engine.getRuntime (), this->m_classId, &this->m_definition);
+@@ -176,14 +215,16 @@ EngineObject::EngineObject (ScriptEngine& engine, Render::Wallpapers::CScene& sc
+     JS_DefinePropertyValueStr (
+ 	this->m_engine.getContext (), this->m_instance, "setInterval",
+ 	JS_NewCFunctionMagic (
+-	    this->m_engine.getContext (), engine_set_interval, "setInterval", 2, JS_CFUNC_generic, this->m_instanceId
++	    this->m_engine.getContext (), engine_set_interval, "setInterval", 2, JS_CFUNC_generic_magic,
++	    this->m_instanceId
+ 	),
+ 	JS_PROP_ENUMERABLE
+     );
+     JS_DefinePropertyValueStr (
+ 	this->m_engine.getContext (), this->m_instance, "setTimeout",
+ 	JS_NewCFunctionMagic (
+-	    this->m_engine.getContext (), engine_set_timeout, "setTimeout", 2, JS_CFUNC_generic, this->m_instanceId
++	    this->m_engine.getContext (), engine_set_timeout, "setTimeout", 2, JS_CFUNC_generic_magic,
++	    this->m_instanceId
+ 	),
+ 	JS_PROP_ENUMERABLE
+     );
+@@ -192,6 +233,29 @@ EngineObject::EngineObject (ScriptEngine& engine, Render::Wallpapers::CScene& sc
+ 	JS_NewCFunction (this->m_engine.getContext (), engine_open_user_shortcut, "openUserShortcut", 0),
+ 	JS_PROP_ENUMERABLE
+     );
++    JS_DefinePropertyValueStr (
++	this->m_engine.getContext (), this->m_instance, "registerAudioBuffers",
++	JS_NewCFunctionMagic (
++	    this->m_engine.getContext (), engine_register_audio_buffers, "registerAudioBuffers", 1, JS_CFUNC_generic_magic,
++	    this->m_instanceId
++	),
++	JS_PROP_ENUMERABLE
++    );
++    const auto getter = [this] (const char* name, JSCFunctionMagic* function) {
++	JSContext* ctx = this->m_engine.getContext ();
++	JSAtom atom = JS_NewAtom (ctx, name);
++	JS_DefinePropertyGetSet (
++	    ctx, this->m_instance, atom,
++	    JS_NewCFunctionMagic (
++		ctx, function, name, 0, JS_CFUNC_generic_magic, static_cast<int> (this->m_instanceId)
++	    ),
++	    JS_UNDEFINED, JS_PROP_ENUMERABLE
++	);
++	JS_FreeAtom (ctx, atom);
++    };
++    getter ("canvasSize", engine_get_canvas_size);
++    getter ("screenResolution", engine_get_canvas_size);
++    getter ("userProperties", engine_get_user_properties);
+     // TODO: ADD THE REST OF THE DEFINITION!
+ }
+ 
+@@ -204,6 +268,11 @@ EngineObject::~EngineObject () {
+ 	JS_FreeValue (this->m_engine.getContext (), interval.callback);
+     }
+ 
++    for (const auto& buffers : this->m_audioBuffers | std::views::values) {
++	JS_FreeValue (this->m_engine.getContext (), buffers.object);
++	JS_FreeValue (this->m_engine.getContext (), buffers.memory);
++    }
++
+     engineInstances.erase (this->m_instanceId);
+     this->m_intervals.clear ();
+     this->m_timeouts.clear ();
+@@ -256,36 +325,80 @@ void EngineObject::clearTimeout (uint32_t id) {
+     this->m_timeouts.erase (id);
+ }
+ 
++JSValue EngineObject::audioBuffers (int resolution) {
++    JSContext* ctx = this->m_engine.getContext ();
++    const int size = resolution <= 16 ? 16 : resolution <= 32 ? 32 : 64;
++    auto it = this->m_audioBuffers.find (size);
++
++    if (it == this->m_audioBuffers.end ()) {
++	const float silence[64] = {};
++	JSValue memory
++	    = JS_NewArrayBufferCopy (ctx, reinterpret_cast<const uint8_t*> (silence), size * sizeof (float));
++	JSValue whole[] = { memory, JS_UNDEFINED, JS_UNDEFINED };
++	JSValue levels = JS_NewTypedArray (ctx, 3, whole, JS_TYPED_ARRAY_FLOAT32);
++	JSValue object = JS_NewObject (ctx);
++
++	// the recorder listens in mono, so both sides are the same
++	JS_SetPropertyStr (ctx, object, "left", JS_DupValue (ctx, levels));
++	JS_SetPropertyStr (ctx, object, "right", JS_DupValue (ctx, levels));
++	JS_SetPropertyStr (ctx, object, "average", levels);
++
++	it = this->m_audioBuffers.emplace (size, AudioBuffers { .memory = memory, .object = object }).first;
++	this->refreshAudio ();
++    }
++
++    return JS_DupValue (ctx, it->second.object);
++}
++
++void EngineObject::refreshAudio () {
++    const auto& recorder = this->m_scene.getAudioContext ().getRecorder ();
++
++    for (const auto& [size, buffers] : this->m_audioBuffers) {
++	const float* levels = size == 16 ? recorder.audio16 : size == 32 ? recorder.audio32 : recorder.audio64;
++	size_t bytes = 0;
++	uint8_t* memory = JS_GetArrayBuffer (this->m_engine.getContext (), &bytes, buffers.memory);
++
++	if (memory != nullptr && bytes == size * sizeof (float)) {
++	    memcpy (memory, levels, bytes);
++	}
++    }
++}
++
+ void EngineObject::tick () {
++    this->refreshAudio ();
++
+     const auto now = std::chrono::steady_clock::now ();
+ 
+-    // check any interval and run them if needed
+-    for (auto& timeout : this->m_intervals | std::views::values) {
+-	if (timeout.next > now) {
++    std::vector<JSValue> due;
++
++    // a callback may add or stop timers, so take the due ones out before running any
++    for (auto& interval : this->m_intervals | std::views::values) {
++	if (interval.next > now) {
+ 	    continue;
+ 	}
+ 
+-	timeout.next = now + timeout.duration;
+-
+-	JS_Call (this->m_engine.getContext (), timeout.callback, JS_NULL, 0, nullptr);
++	interval.next = now + interval.duration;
++	due.push_back (JS_DupValue (this->m_engine.getContext (), interval.callback));
+     }
+ 
+-    std::vector<uint32_t> removeTimeouts;
+-
+-    // check any timeout and run them if needed
+-    for (auto& [id, timeout] : this->m_timeouts) {
+-	if (timeout.next > now) {
++    for (auto it = this->m_timeouts.begin (); it != this->m_timeouts.end ();) {
++	if (it->second.next > now) {
++	    ++it;
+ 	    continue;
+ 	}
+ 
+-	JS_Call (this->m_engine.getContext (), timeout.callback, JS_NULL, 0, nullptr);
++	due.push_back (it->second.callback);
++	it = this->m_timeouts.erase (it);
++    }
+ 
+-	JS_FreeValue (this->m_engine.getContext (), timeout.callback);
++    for (JSValue callback : due) {
++	JSValue result = JS_Call (this->m_engine.getContext (), callback, JS_NULL, 0, nullptr);
+ 
+-	removeTimeouts.push_back (id);
+-    }
++	if (JS_IsException (result)) {
++	    JS_FreeValue (this->m_engine.getContext (), JS_GetException (this->m_engine.getContext ()));
++	}
+ 
+-    for (auto id : removeTimeouts) {
+-	this->m_timeouts.erase (id);
++	JS_FreeValue (this->m_engine.getContext (), result);
++	JS_FreeValue (this->m_engine.getContext (), callback);
+     }
+-}
+\ No newline at end of file
++}
+diff --git a/src/WallpaperEngine/Scripting/EngineObject.h b/src/WallpaperEngine/Scripting/EngineObject.h
+index 521a2ff2a..dbb125af0 100644
+--- a/src/WallpaperEngine/Scripting/EngineObject.h
++++ b/src/WallpaperEngine/Scripting/EngineObject.h
+@@ -22,10 +22,18 @@ public:
+     uint32_t reserveNextIntervalId (JSValue function, uint64_t duration);
+     void clearTimeout (uint32_t id);
+     void clearInterval (uint32_t id);
++    JSValue audioBuffers (int resolution);
+ 
+     void tick ();
+ 
+ protected:
++    void refreshAudio ();
++
++    struct AudioBuffers {
++	JSValue memory;
++	JSValue object;
++    };
++
+     struct Timeout {
+ 	JSValue callback;
+ 	std::chrono::milliseconds duration;
+@@ -36,6 +44,7 @@ protected:
+     uint32_t m_nextIntervalId = 0;
+     std::map<uint32_t, Timeout> m_intervals;
+     std::map<uint32_t, Timeout> m_timeouts;
++    std::map<int, AudioBuffers> m_audioBuffers;
+     Render::Wallpapers::CScene& m_scene;
+     ScriptEngine& m_engine;
+ 
+diff --git a/src/WallpaperEngine/Scripting/InputObject.cpp b/src/WallpaperEngine/Scripting/InputObject.cpp
+index 771d8c93a..32900b1a0 100644
+--- a/src/WallpaperEngine/Scripting/InputObject.cpp
++++ b/src/WallpaperEngine/Scripting/InputObject.cpp
+@@ -11,7 +11,7 @@ JSValue get_cursor_world_position (JSContext* ctx, JSValueConst this_val, int ar
+     auto* input = static_cast<InputObject*> (JS_GetAnyOpaque (this_val, &classId));
+ 
+     // TODO: PROPERLY IMPLEMENT THIS
+-    return input->getScene ().getScriptEngine ().getAdapters ().vec3->instantiate ();
++    return input->getScene ().getScriptEngine ().newVector (3);
+ }
+ 
+ JSValue get_cursor_screen_position (JSContext* ctx, JSValueConst this_val, int argc, JSValueConst* argv) {
+@@ -19,7 +19,7 @@ JSValue get_cursor_screen_position (JSContext* ctx, JSValueConst this_val, int a
+     auto* input = static_cast<InputObject*> (JS_GetAnyOpaque (this_val, &classId));
+     auto position = input->getScene ().getMousePositionNormalized ();
+ 
+-    JSValue result = input->getScene ().getScriptEngine ().getAdapters ().vec2->instantiate ();
++    JSValue result = input->getScene ().getScriptEngine ().newVector (2);
+ 
+     JS_SetPropertyStr (ctx, result, "x", JS_NewFloat64 (ctx, position->x));
+     JS_SetPropertyStr (ctx, result, "y", JS_NewFloat64 (ctx, position->y));
+diff --git a/src/WallpaperEngine/Scripting/SceneObject.cpp b/src/WallpaperEngine/Scripting/SceneObject.cpp
+index 8972ba043..5b4cd9098 100644
+--- a/src/WallpaperEngine/Scripting/SceneObject.cpp
++++ b/src/WallpaperEngine/Scripting/SceneObject.cpp
+@@ -40,7 +40,7 @@ JSValue get_clearenabled (JSContext* ctx, JSValueConst this_val, int argc, JSVal
+ JSValue get_clearcolor (JSContext* ctx, JSValueConst this_val, int argc, JSValueConst* argv) {
+     auto* container = get_opaque (this_val);
+ 
+-    return container->getEngine ().getAdapters ().vec3->instantiate (
++    return container->getEngine ().dynamicToJs (
+ 	*container->getScene ().getScene ().colors.clear->value
+     );
+ }
+@@ -48,7 +48,7 @@ JSValue get_clearcolor (JSContext* ctx, JSValueConst this_val, int argc, JSValue
+ JSValue get_ambientcolor (JSContext* ctx, JSValueConst this_val, int argc, JSValueConst* argv) {
+     auto* container = get_opaque (this_val);
+ 
+-    return container->getEngine ().getAdapters ().vec3->instantiate (
++    return container->getEngine ().dynamicToJs (
+ 	*container->getScene ().getScene ().colors.ambient->value
+     );
+ }
+@@ -56,7 +56,7 @@ JSValue get_ambientcolor (JSContext* ctx, JSValueConst this_val, int argc, JSVal
+ JSValue get_skylightcolor (JSContext* ctx, JSValueConst this_val, int argc, JSValueConst* argv) {
+     auto* container = get_opaque (this_val);
+ 
+-    return container->getEngine ().getAdapters ().vec3->instantiate (
++    return container->getEngine ().dynamicToJs (
+ 	*container->getScene ().getScene ().colors.ambient->value
+     );
+ }
+@@ -184,7 +184,136 @@ JSValue get_layer (JSContext* ctx, JSValueConst this_val, int argc, JSValueConst
+ 	}
+     }
+ 
+-    return JS_EXCEPTION;
++    return JS_UNDEFINED;
++}
++
++// Scripts taken from another workshop item keep their files in a folder with that item's number.
++static std::string workshop_file (JSContext* ctx, const ScriptEngine& engine, const std::string& file) {
++    const auto* module = engine.getRunningModule ();
++    const size_t slash = file.find ('/');
++
++    if (module == nullptr || !JS_IsObject (module->module) || slash == std::string::npos) {
++	return file;
++    }
++
++    JSValue id = JS_GetPropertyStr (ctx, module->module, "__workshopId");
++    const char* number = JS_IsString (id) ? JS_ToCString (ctx, id) : nullptr;
++    std::string result = file;
++
++    if (number != nullptr) {
++	result.insert (slash, std::string ("/workshop/") + number);
++	JS_FreeCString (ctx, number);
++    }
++
++    JS_FreeValue (ctx, id);
++
++    return result;
++}
++
++// https://docs.wallpaperengine.io/en/scenescript/reference/class/IScene.html createLayer, sortLayer, getLayerIndex
++JSValue create_layer (JSContext* ctx, JSValueConst this_val, int argc, JSValueConst* argv, int magic) {
++    auto* container = static_cast<SceneObject*> (JS_GetOpaque (this_val, magic));
++
++    if (container == nullptr || argc < 1 || !JS_IsString (argv[0])) {
++	return JS_ThrowTypeError (ctx, "createLayer only knows image files");
++    }
++
++    const char* image = JS_ToCString (ctx, argv[0]);
++
++    if (image == nullptr) {
++	return JS_EXCEPTION;
++    }
++
++    ScopeGuard guard ([=] { JS_FreeCString (ctx, image); });
++
++    for (const auto& file : { workshop_file (ctx, container->getEngine (), image), std::string (image) }) {
++	try {
++	    auto* layer = container->getScene ().addLayer (file);
++
++	    if (layer != nullptr) {
++		return container->getEngine ().getAdapters ().object->instantiate (*layer);
++	    }
++	} catch (const std::exception&) {
++	    // a missing or broken file, the script gets told below
++	}
++    }
++
++    return JS_ThrowTypeError (ctx, "createLayer cannot load %s", image);
++}
++
++JSValue sort_layer (JSContext* ctx, JSValueConst this_val, int argc, JSValueConst* argv, int magic) {
++    auto* container = static_cast<SceneObject*> (JS_GetOpaque (this_val, magic));
++    int index = 0;
++
++    if (container == nullptr || argc < 2 || JS_ToInt32 (ctx, &index, argv[1]) < 0) {
++	return JS_ThrowTypeError (ctx, "sortLayer needs a layer and an index");
++    }
++
++    if (const auto* layer = container->getEngine ().getAdapters ().object->find (argv[0]); layer != nullptr) {
++	container->getScene ().moveLayer (*layer, index);
++    }
++
++    return JS_UNDEFINED;
++}
++
++JSValue get_layer_index (JSContext* ctx, JSValueConst this_val, int argc, JSValueConst* argv, int magic) {
++    auto* container = static_cast<SceneObject*> (JS_GetOpaque (this_val, magic));
++
++    if (container == nullptr || argc < 1) {
++	return JS_ThrowTypeError (ctx, "getLayerIndex needs a layer");
++    }
++
++    const auto* layer = container->getEngine ().getAdapters ().object->find (argv[0]);
++
++    return JS_NewInt32 (ctx, layer == nullptr ? -1 : container->getScene ().getLayerIndex (*layer));
++}
++
++JSValue enumerate_layers (JSContext* ctx, JSValueConst this_val, int argc, JSValueConst* argv, int magic) {
++    auto* container = static_cast<SceneObject*> (JS_GetOpaque (this_val, magic));
++    JSValue result = JS_NewArray (ctx);
++    uint32_t count = 0;
++
++    if (container == nullptr) {
++	return result;
++    }
++
++    for (auto* object : container->getScene ().getObjectsByRenderOrder ()) {
++	if (object->is<ScriptableObject> ()) {
++	    JS_SetPropertyUint32 (
++		ctx, result, count++,
++		container->getEngine ().getAdapters ().object->instantiate (*object->as<ScriptableObject> ())
++	    );
++	}
++    }
++
++    return result;
++}
++
++JSValue get_layer_count (JSContext* ctx, JSValueConst this_val, int argc, JSValueConst* argv, int magic) {
++    auto* container = static_cast<SceneObject*> (JS_GetOpaque (this_val, magic));
++
++    return JS_NewInt64 (
++	ctx, container == nullptr ? 0 : static_cast<int64_t> (container->getScene ().getObjectsByRenderOrder ().size ())
++    );
++}
++
++// The layer is only hidden: other scripts may still hold it.
++JSValue destroy_layer (JSContext* ctx, JSValueConst this_val, int argc, JSValueConst* argv, int magic) {
++    auto* container = static_cast<SceneObject*> (JS_GetOpaque (this_val, magic));
++
++    if (container == nullptr || argc < 1) {
++	return JS_FALSE;
++    }
++
++    JSValue found = JS_IsObject (argv[0]) ? JS_DupValue (ctx, argv[0]) : get_layer (ctx, this_val, argc, argv);
++    auto* layer = container->getEngine ().getAdapters ().object->find (found);
++
++    if (layer != nullptr) {
++	layer->getProperty ("visible").update (false, DynamicValue::UpdateSource::Script);
++    }
++
++    JS_FreeValue (ctx, found);
++    return JS_NewBool (ctx, layer != nullptr);
+ }
+ 
+ JSValue scene_set_value (JSContext* ctx, JSValueConst this_val, int argc, JSValueConst* argv) { return JS_EXCEPTION; }
+@@ -304,7 +433,22 @@ SceneObject::SceneObject (ScriptEngine& engine, Render::Wallpapers::CScene& scen
+ 	this->m_engine.getContext (), this->m_instance, "getLayer",
+ 	JS_NewCFunction (this->m_engine.getContext (), get_layer, "getLayer", 1), JS_PROP_ENUMERABLE
+     );
+-    // TODO: ADD REST OF THE METHODS
++    const auto method = [this] (const char* name, JSCFunctionMagic* function, int arguments) {
++	JS_DefinePropertyValueStr (
++	    this->m_engine.getContext (), this->m_instance, name,
++	    JS_NewCFunctionMagic (
++		this->m_engine.getContext (), function, name, arguments, JS_CFUNC_generic_magic,
++		static_cast<int> (this->m_classId)
++	    ),
++	    JS_PROP_ENUMERABLE
++	);
++    };
++    method ("createLayer", create_layer, 1);
++    method ("sortLayer", sort_layer, 2);
++    method ("getLayerIndex", get_layer_index, 1);
++    method ("enumerateLayers", enumerate_layers, 0);
++    method ("getLayerCount", get_layer_count, 0);
++    method ("destroyLayer", destroy_layer, 1);
+ }
+ 
+ SceneObject::~SceneObject () { JS_FreeValue (this->m_engine.getContext (), this->m_instance); }
+\ No newline at end of file
+diff --git a/src/WallpaperEngine/Scripting/SceneObject.h b/src/WallpaperEngine/Scripting/SceneObject.h
+index 60ab9d6ce..a022c4370 100644
+--- a/src/WallpaperEngine/Scripting/SceneObject.h
++++ b/src/WallpaperEngine/Scripting/SceneObject.h
+@@ -11,7 +11,7 @@ public:
+     SceneObject (ScriptEngine& engine, Render::Wallpapers::CScene& scene);
+     ~SceneObject ();
+ 
+-    const Render::Wallpapers::CScene& getScene () const { return m_scene; }
++    Render::Wallpapers::CScene& getScene () const { return m_scene; }
+     JSValue getInstance () const { return m_instance; }
+     ScriptEngine& getEngine () const { return m_engine; }
+ 
+diff --git a/src/WallpaperEngine/Scripting/ScriptEngine.cpp b/src/WallpaperEngine/Scripting/ScriptEngine.cpp
+index b4ff0489d..dd6aa7ab2 100644
+--- a/src/WallpaperEngine/Scripting/ScriptEngine.cpp
++++ b/src/WallpaperEngine/Scripting/ScriptEngine.cpp
+@@ -1,8 +1,6 @@
+ #include "ScriptEngine.h"
+ 
+ #include "Adapters/ScriptableObjectAdapter.h"
+-#include "Modules/ColorModule.h"
+-#include "Modules/MathModule.h"
+ #include "Modules/ScriptModule.h"
+ #include "ScriptPropertiesObject.h"
+ #include "ScriptableObject.h"
+@@ -76,11 +74,59 @@ JSModuleDef* scriptengine_module_loader (JSContext* ctx, const char* module, voi
+     const auto& modules = scriptEngine->getModules ();
+     const auto it = modules.find (module);
+ 
+-    if (it == modules.end ()) {
++    if (it != modules.end ()) {
++	return it->second->getDefinition ();
++    }
++
++    // WEMath, WEColor and WEVector come with Wallpaper Engine itself
++    std::string name = module;
++
++    if (!std::ranges::all_of (name, [] (const unsigned char c) { return std::isalnum (c); })) {
+ 	return nullptr;
+     }
+ 
+-    return it->second->getDefinition ();
++    std::ranges::transform (name, name.begin (), [] (const unsigned char c) { return std::tolower (c); });
++
++    try {
++	const std::string source = scriptEngine->getScene ().getScene ().project.assetLocator->readString (
++	    "scripts/jsmodules/" + name + ".js"
++	);
++	JSValue compiled = JS_Eval (
++	    ctx, source.c_str (), source.size (), module, JS_EVAL_TYPE_MODULE | JS_EVAL_FLAG_COMPILE_ONLY
++	);
++
++	if (JS_IsException (compiled)) {
++	    return nullptr;
++	}
++
++	// the context keeps the module, only this reference goes
++	auto* definition = static_cast<JSModuleDef*> (JS_VALUE_GET_PTR (compiled));
++	JS_FreeValue (ctx, compiled);
++
++	return definition;
++    } catch (const std::exception&) {
++	JS_ThrowReferenceError (ctx, "there is no module %s", module);
++
++	return nullptr;
++    }
++}
++
++JSValue ScriptEngine::newVector (int components, const glm::vec4& value) const {
++    if (JS_IsUndefined (this->m_vectors)) {
++	return JS_UNDEFINED;
++    }
++
++    JSValue type = JS_GetPropertyUint32 (this->m_context, this->m_vectors, components - 2);
++    JSValue parts[4];
++
++    for (int i = 0; i < components; i++) {
++	parts[i] = JS_NewFloat64 (this->m_context, value[i]);
++    }
++
++    JSValue result = JS_CallConstructor (this->m_context, type, components, parts);
++    JS_FreeValue (this->m_context, type);
++
++    return result;
+ }
+ 
+ JSValue ScriptEngine::dynamicToJs (DynamicValue& value) const {
+@@ -96,11 +142,11 @@ JSValue ScriptEngine::dynamicToJs (DynamicValue& value) const {
+ 	case DynamicValue::Boolean:
+ 	    return JS_NewBool (this->m_context, value.getBool ());
+ 	case DynamicValue::Vec2:
+-	    return this->m_adapters.vec2->instantiate (value);
++	    return this->newVector (2, value.getVec4 ());
+ 	case DynamicValue::Vec3:
+-	    return this->m_adapters.vec3->instantiate (value);
++	    return this->newVector (3, value.getVec4 ());
+ 	case DynamicValue::Vec4:
+-	    return this->m_adapters.vec4->instantiate (value);
++	    return this->newVector (4, value.getVec4 ());
+ 	default:
+ 	    return JS_UNDEFINED;
+     }
+@@ -135,7 +181,7 @@ static void jsToDynamicValue (JSContext* ctx, JSValue val, DynamicValue& source)
+ 
+     if (tag == JS_TAG_STRING) {
+ 	const char* str = JS_ToCString (ctx, val);
+-	source.update (str == nullptr ? "" : str, DynamicValue::UpdateSource::Script);
++	source.update (std::string (str == nullptr ? "" : str), DynamicValue::UpdateSource::Script);
+ 	JS_FreeCString (ctx, str);
+ 	return;
+     }
+@@ -176,6 +222,10 @@ static void jsToDynamicValue (JSContext* ctx, JSValue val, DynamicValue& source)
+     }
+ }
+ 
++void ScriptEngine::jsToDynamic (JSValue source, DynamicValue& target) const {
++    jsToDynamicValue (this->m_context, source, target);
++}
++
+ ScriptEngine::ScriptEngine (Wallpapers::CScene& scene, Media::MediaSource& mediaSource) :
+     m_scene (scene), m_mediaSource (mediaSource) {
+     this->m_unregisterMediaUpdateCallback
+@@ -195,6 +245,9 @@ ScriptEngine::ScriptEngine (Wallpapers::CScene& scene, Media::MediaSource& media
+ 	sLog.exception ("ScriptEngine: Failed to create JS runtime");
+     }
+ 
++    // wallpapers bring their own scripts, keep a runaway one from eating all memory
++    JS_SetMemoryLimit (this->m_runtime, 256 * 1024 * 1024);
++
+     // debug leaks on termination
+     JS_SetDumpFlags (this->m_runtime, JS_DUMP_LEAKS);
+ 
+@@ -221,19 +274,17 @@ ScriptEngine::ScriptEngine (Wallpapers::CScene& scene, Media::MediaSource& media
+     this->m_consoleObject = std::make_unique<ConsoleObject> (*this, scene);
+     this->m_scriptPropertiesObject = std::make_unique<ScriptPropertiesObject> (*this, scene);
+ 
+-    auto wemath = std::make_unique<Modules::MathModule> (*this);
+-    auto wecolor = std::make_unique<Modules::ColorModule> (*this);
+-
+-    this->m_modules.emplace (wemath->getName (), std::move (wemath));
+-    this->m_modules.emplace (wecolor->getName (), std::move (wecolor));
+-
+     JS_SetModuleLoaderFunc (this->m_runtime, nullptr, scriptengine_module_loader, this);
+     // setup scene objects and other things
+     this->installBuiltins ();
++    this->installClasses ();
+     // add engine to the global
+     JS_DefinePropertyValueStr (
+ 	this->m_context, this->m_globalThis, "engine", this->m_engineObject->getInstance (), JS_PROP_ENUMERABLE
+     );
++    JSValue engineBase = JS_GetPropertyStr (this->m_context, this->m_globalThis, "__engineBase");
++    JS_SetPrototype (this->m_context, this->m_engineObject->getInstance (), engineBase);
++    JS_FreeValue (this->m_context, engineBase);
+     JS_DefinePropertyValueStr (
+ 	this->m_context, this->m_globalThis, "input", this->m_inputObject->getInstance (), JS_PROP_ENUMERABLE
+     );
+@@ -241,10 +292,10 @@ ScriptEngine::ScriptEngine (Wallpapers::CScene& scene, Media::MediaSource& media
+ 	this->m_context, this->m_globalThis, "thisScene", this->m_sceneObject->getInstance (), JS_PROP_ENUMERABLE
+     );
+     JS_DefinePropertyValueStr (
+-	this->m_context, this->m_globalThis, "console", this->m_consoleObject->getInstance (), JS_PROP_ENUMERABLE
++	this->m_context, this->m_globalThis, "console", this->m_consoleObject->getInstance (), JS_PROP_C_W_E
+     );
+     JS_DefinePropertyValueStr (
+-	this->m_context, this->m_globalThis, "shared", JS_NewObject (this->m_context), JS_PROP_ENUMERABLE
++	this->m_context, this->m_globalThis, "shared", JS_NewObject (this->m_context), JS_PROP_C_W_E
+     );
+ }
+ 
+@@ -254,8 +305,10 @@ ScriptEngine::~ScriptEngine () {
+ 
+     for (const auto& module : this->m_scriptModules | std::views::values) {
+ 	JS_FreeValue (this->m_context, module.module);
++	JS_FreeValue (this->m_context, module.layer);
+     }
+ 
++    JS_FreeValue (this->m_context, this->m_vectors);
+     JS_FreeValue (this->m_context, this->m_globalThis);
+ 
+     this->m_adapters.vec4.reset ();
+@@ -288,6 +341,12 @@ static void logJSException (JSContext* ctx, const char* context) {
+ 	    sLog.error ("ScriptEngine [", context, "]: ", str);
+ 	    JS_FreeCString (ctx, str);
+ 	}
++	JSValue stack = JS_GetPropertyStr (ctx, exc, "stack");
++	if (const char* lines = JS_IsString (stack) ? JS_ToCString (ctx, stack) : nullptr) {
++	    sLog.error (lines);
++	    JS_FreeCString (ctx, lines);
++	}
++	JS_FreeValue (ctx, stack);
+     }
+     JS_FreeValue (ctx, exc);
+ }
+@@ -308,6 +367,26 @@ void ScriptEngine::installBuiltins () {
+     this->m_builtinsInstalled = true;
+ }
+ 
++// Vec2, Vec3 and the other classes every script may use, from Wallpaper Engine's own files.
++void ScriptEngine::installClasses () {
++    this->m_vectors = JS_UNDEFINED;
++
++    try {
++	const std::string source
++	    = this->m_scene.getScene ().project.assetLocator->readString ("scripts/jsclasses/baseclasses.js")
++	    + "\n[Vec2, Vec3, Vec4];";
++	this->m_vectors
++	    = JS_Eval (this->m_context, source.c_str (), source.size (), "<baseclasses>", JS_EVAL_TYPE_GLOBAL);
++    } catch (const std::exception& e) {
++	sLog.error ("ScriptEngine: cannot read the base classes: ", e.what ());
++    }
++
++    if (JS_IsException (this->m_vectors)) {
++	logJSException (this->m_context, "installClasses");
++	this->m_vectors = JS_UNDEFINED;
++    }
++}
++
+ // ---------------------------------------------------------------------------
+ // Layer-script API (Phase 2)
+ // ---------------------------------------------------------------------------
+@@ -565,6 +644,56 @@ JSValue ScriptEngine::call (JSValue module, int argc, JSValue argv[], const char
+     return JS_Call (this->m_context, function, module, argc, argv);
+ }
+ 
++JSValue ScriptEngine::run (LoadedModule& module, int argc, JSValue argv[], const char* name) {
++    this->m_runningModule = &module;
++    JS_SetPropertyStr (this->m_context, this->m_globalThis, "thisLayer", JS_DupValue (this->m_context, module.layer));
++
++    JSValue result = this->call (module.module, argc, argv, name);
++
++    if (JS_IsException (result)) {
++	// the same script fails the same way every frame, once in the log is enough
++	if (module.failed) {
++	    JS_FreeValue (this->m_context, JS_GetException (this->m_context));
++	} else {
++	    logJSException (this->m_context, name);
++	}
++
++	module.failed = true;
++    }
++
++    return result;
++}
++
++void ScriptEngine::runOnValue (LoadedModule& module, const char* name) {
++    JSValue args[] = { this->dynamicToJs (module.value) };
++    JSValue result = this->run (module, 1, args, name);
++
++    ScopeGuard guard ([this, args, result] () {
++	JS_FreeValue (this->m_context, result);
++	JS_FreeValue (this->m_context, args[0]);
++    });
++
++    // no return value means the script leaves the property as it is
++    if (JS_IsException (result) || JS_IsUndefined (result) || JS_IsNull (result)) {
++	return;
++    }
++
++    try {
++	jsToDynamicValue (this->m_context, result, module.value);
++    } catch (const std::exception&) {
++	module.failed = true;
++    }
++}
++
++void ScriptEngine::start (LoadedModule& module) {
++    if (module.started) {
++	return;
++    }
++
++    module.started = true;
++    this->runOnValue (module, "init");
++}
++
+ void ScriptEngine::queueScript (const std::string& key, DynamicValue& currentValue, ScriptableObject& object) {
+     const auto source = currentValue.getScriptSource ();
+ 
+@@ -572,46 +701,55 @@ void ScriptEngine::queueScript (const std::string& key, DynamicValue& currentVal
+ 	return;
+     }
+ 
+-    auto it = this->m_scriptModules.find (key);
+-
+-    if (it != this->m_scriptModules.end ()) {
++    if (this->m_scriptModules.contains (key)) {
+ 	return;
+     }
+ 
+-    // load the script and store it
+-    JSValue module = JS_Eval (this->m_context, source->c_str (), source->size (), key.c_str (), JS_EVAL_TYPE_MODULE);
+-
+-    auto inserted = this->m_scriptModules.emplace (
+-	key,
+-	LoadedModule {
+-	    .value = currentValue,
+-	    .module = module,
+-	}
++    JSContext* ctx = this->m_context;
++    JSValue compiled = JS_Eval (
++	ctx, source->c_str (), source->size (), key.c_str (), JS_EVAL_TYPE_MODULE | JS_EVAL_FLAG_COMPILE_ONLY
+     );
+ 
+-    if (!inserted.second) {
++    if (JS_IsException (compiled)) {
++	logJSException (ctx, key.c_str ());
+ 	return;
+     }
+ 
+-    JS_SetPropertyStr (this->m_context, this->m_globalThis, "thisLayer", this->m_adapters.object->instantiate (object));
+-
+-    // script properties do not need update as they're connected directly to the source data
+-    this->m_runningModule = &inserted.first->second;
++    const auto it = this->m_scriptModules
++			.emplace (
++			    key,
++			    LoadedModule {
++				.value = currentValue,
++				.module = JS_UNDEFINED,
++				.layer = this->m_adapters.object->instantiate (object),
++			    }
++			)
++			.first;
+ 
+-    // check if there's an update method and run it
+-    JSValue args[] = { this->dynamicToJs (currentValue) };
+-    JSValue result = this->call (module, 1, args, "update");
++    // the first lines of a script already use its layer and its properties
++    this->m_runningModule = &it->second;
++    JS_SetPropertyStr (ctx, this->m_globalThis, "thisLayer", JS_DupValue (ctx, it->second.layer));
+ 
+-    ScopeGuard guard2 ([this, args, result] () {
+-	JS_FreeValue (this->m_context, result);
+-	JS_FreeValue (this->m_context, args[0]);
+-    });
++    // evaluating a module only gives a promise, its functions are in the namespace
++    auto* definition = static_cast<JSModuleDef*> (JS_VALUE_GET_PTR (compiled));
++    JSValue promise = JS_EvalFunction (ctx, compiled);
+ 
+-    if (JS_IsException (result)) {
+-	return;
++    if (JS_IsException (promise)) {
++	logJSException (ctx, key.c_str ());
++    } else if (JS_PromiseState (ctx, promise) == JS_PROMISE_REJECTED) {
++	JS_Throw (ctx, JS_PromiseResult (ctx, promise));
++	logJSException (ctx, key.c_str ());
++    } else {
++	it->second.module = JS_GetModuleNamespace (ctx, definition);
+     }
+ 
+-    jsToDynamicValue (this->m_context, result, currentValue);
++    JS_FreeValue (ctx, promise);
++
++    if (JS_IsUndefined (it->second.module)) {
++	JS_FreeValue (ctx, it->second.layer);
++	this->m_runningModule = nullptr;
++	this->m_scriptModules.erase (it);
++    }
+ }
+ 
+ void ScriptEngine::tick () {
+@@ -620,22 +758,14 @@ void ScriptEngine::tick () {
+ 
+     // run any pending notifications
+ 
+-    // run all update methods
++    // every layer exists by now, so scripts can find each other in init
+     for (auto& module : this->m_scriptModules | std::views::values) {
+-	this->m_runningModule = &module;
+-
+-	JSValue args[] = { this->dynamicToJs (module.value) };
+-	JSValue result = this->call (module.module, 1, args, "update");
+-	ScopeGuard guard ([result, args, this] () {
+-	    JS_FreeValue (this->m_context, result);
+-	    JS_FreeValue (this->m_context, args[0]);
+-	});
+-
+-	if (JS_IsException (result)) {
+-	    continue;
+-	}
++	this->start (module);
++    }
+ 
+-	jsToDynamicValue (this->m_context, result, module.value);
++    // run all update methods
++    for (auto& module : this->m_scriptModules | std::views::values) {
++	this->runOnValue (module, "update");
+     }
+ }
+ 
+@@ -648,10 +778,10 @@ void ScriptEngine::notifyMediaUpdate (const Media::MediaSource::MediaInfo& media
+     DynamicValue highContrastColorValue (glm::vec3 (1.0f, 1.0f, 1.0f));
+ 
+     // TODO: PROCESS THESE COLORS INSTEAD OF HARDCODING THEM
+-    JSValue primaryColor = this->m_adapters.vec3->instantiate (primaryColorValue, true);
+-    JSValue secondaryColor = this->m_adapters.vec3->instantiate (secondaryColorValue, true);
+-    JSValue tertiaryColor = this->m_adapters.vec3->instantiate (tertiaryColorValue, true);
+-    JSValue highContrastColor = this->m_adapters.vec3->instantiate (highContrastColorValue, true);
++    JSValue primaryColor = this->dynamicToJs (primaryColorValue);
++    JSValue secondaryColor = this->dynamicToJs (secondaryColorValue);
++    JSValue tertiaryColor = this->dynamicToJs (tertiaryColorValue);
++    JSValue highContrastColor = this->dynamicToJs (highContrastColorValue);
+ 
+     JSValue propertiesEvent = JS_NewObject (ctx);
+ 
+@@ -683,11 +813,13 @@ void ScriptEngine::notifyMediaUpdate (const Media::MediaSource::MediaInfo& media
+     JSValue mediaThumbnailArgs[] = { mediaThumbnailEvent };
+ 
+     for (auto& module : this->m_scriptModules | std::views::values) {
++	this->start (module);
++
+ 	// call all methods
+-	JSValue result1 = this->call (module.module, 1, propertiesArgs, "mediaPropertiesChanged");
+-	JSValue result2 = this->call (module.module, 1, playbackArgs, "mediaPlaybackChanged");
+-	JSValue result3 = this->call (module.module, 1, mediaTimelineArgs, "mediaTimelineChanged");
+-	JSValue result4 = this->call (module.module, 1, mediaThumbnailArgs, "mediaThumbnailChanged");
++	JSValue result1 = this->run (module, 1, propertiesArgs, "mediaPropertiesChanged");
++	JSValue result2 = this->run (module, 1, playbackArgs, "mediaPlaybackChanged");
++	JSValue result3 = this->run (module, 1, mediaTimelineArgs, "mediaTimelineChanged");
++	JSValue result4 = this->run (module, 1, mediaThumbnailArgs, "mediaThumbnailChanged");
+ 
+ 	JS_FreeValue (ctx, result1);
+ 	JS_FreeValue (ctx, result2);
+diff --git a/src/WallpaperEngine/Scripting/ScriptEngine.h b/src/WallpaperEngine/Scripting/ScriptEngine.h
+index 8fba5b7ff..2f91aa89d 100644
+--- a/src/WallpaperEngine/Scripting/ScriptEngine.h
++++ b/src/WallpaperEngine/Scripting/ScriptEngine.h
+@@ -47,6 +47,9 @@ public:
+     struct LoadedModule {
+ 	DynamicValue& value;
+ 	JSValue module;
++	JSValue layer;
++	bool started = false;
++	bool failed = false;
+     };
+     struct JSObjectAdapters {
+ 	std::unique_ptr<Adapters::VectorAdapter<4>> vec4;
+@@ -65,6 +68,8 @@ public:
+     JSValue getGlobalThis () const { return m_globalThis; }
+     LoadedModule* getRunningModule () const { return m_runningModule; }
+     JSValue dynamicToJs (DynamicValue& value) const;
++    JSValue newVector (int components, const glm::vec4& value = glm::vec4 (0.0f)) const;
++    void jsToDynamic (JSValue source, DynamicValue& target) const;
+ 
+     /**
+      * Evaluate a WallpaperEngine script's update() function.
+@@ -140,8 +145,12 @@ public:
+ 
+ private:
+     JSValue call (JSValue module, int argc, JSValueConst argv[], const char* name);
++    JSValue run (LoadedModule& module, int argc, JSValueConst argv[], const char* name);
++    void runOnValue (LoadedModule& module, const char* name);
++    void start (LoadedModule& module);
+ 
+     void installBuiltins ();
++    void installClasses ();
+ 
+     void notifyMediaUpdate (const Media::MediaSource::MediaInfo& media);
+ 
+@@ -151,6 +160,7 @@ private:
+     JSRuntime* m_runtime = nullptr;
+     JSContext* m_context = nullptr;
+     JSValue m_globalThis;
++    JSValue m_vectors;
+     Render::Wallpapers::CScene& m_scene;
+     std::unique_ptr<EngineObject> m_engineObject;
+     std::unique_ptr<InputObject> m_inputObject;
+diff --git a/src/WallpaperEngine/Scripting/ScriptPropertiesObject.cpp b/src/WallpaperEngine/Scripting/ScriptPropertiesObject.cpp
+index f25e7882b..2d6a2ab41 100644
+--- a/src/WallpaperEngine/Scripting/ScriptPropertiesObject.cpp
++++ b/src/WallpaperEngine/Scripting/ScriptPropertiesObject.cpp
+@@ -58,7 +58,7 @@ JSValue scriptpropertiescreator_add (JSContext* ctx, JSValueConst this_val, int
+     // no need to do anything, any add call should just return itself
+     // we'll set them either way as what comes in the DynamicValue
+     // TODO: PROPERLY IMPLEMENT THIS CHAIN AT SOME POINT
+-    return this_val;
++    return JS_DupValue (ctx, this_val);
+ }
+ 
+ JSValue scriptpropertiescreator_finish (JSContext* ctx, JSValueConst this_val, int argc, JSValueConst* argv) {
+@@ -169,7 +169,8 @@ ScriptPropertiesObject::ScriptPropertiesObject (ScriptEngine& engine, Render::Wa
+     JS_DefinePropertyValueStr (
+ 	this->m_engine.getContext (), this->m_engine.getGlobalThis (), "createScriptProperties",
+ 	JS_NewCFunctionMagic (
+-	    this->m_engine.getContext (), scriptpropertiescreator_create, "createScriptProperties", 0, JS_CFUNC_generic,
++	    this->m_engine.getContext (), scriptpropertiescreator_create, "createScriptProperties", 0,
++	    JS_CFUNC_generic_magic,
+ 	    m_instanceId
+ 	),
+ 	JS_PROP_ENUMERABLE
+diff --git a/src/WallpaperEngine/Scripting/ScriptableObject.cpp b/src/WallpaperEngine/Scripting/ScriptableObject.cpp
+index bfd4be814..650703934 100644
+--- a/src/WallpaperEngine/Scripting/ScriptableObject.cpp
++++ b/src/WallpaperEngine/Scripting/ScriptableObject.cpp
+@@ -36,6 +36,11 @@ void ScriptableObject::registerProperty (const std::string& name, DynamicValue&
+     );
+ 
+     if (!inserted.second) {
++	// the object and its image each hold their own scale, only the image's one is drawn
++	if (&inserted.first->second.value != &value) {
++	    value.connect (&inserted.first->second.value);
++	}
++
+ 	return;
+     }
+ 
+diff --git a/src/WallpaperEngine/Scripting/resources/builtins.js b/src/WallpaperEngine/Scripting/resources/builtins.js
+index fa05f4010..e1a198172 100644
+--- a/src/WallpaperEngine/Scripting/resources/builtins.js
++++ b/src/WallpaperEngine/Scripting/resources/builtins.js
+@@ -14,3 +14,13 @@ globalThis.MediaPlaybackEvent = globalThis.MediaPlaybackEvent || {
+   PLAYBACK_PLAYING: 1,
+   PLAYBACK_PAUSED: 2
+ };
++globalThis.__engineBase = {
++  registerAsset: (file) => file,
++  isDesktopDevice: () => true,
++  isMobileDevice: () => false,
++  isWallpaper: () => true,
++  isScreensaver: () => false,
++  isRunningInEditor: () => false,
++  isPortrait() { return this.screenResolution.y > this.screenResolution.x; },
++  isLandscape() { return this.screenResolution.y <= this.screenResolution.x; }
++};

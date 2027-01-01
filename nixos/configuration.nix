@@ -9,6 +9,7 @@
     [ # Include the results of the hardware scan.
       ./hardware-configuration.nix
       ./clean-camera.nix
+      ./obs.nix
     ] ++ lib.optional (builtins.pathExists ./local.nix) ./local.nix;   # this machine only, not in git
 
   # A build from the git repo cannot see local.nix and would remove Docker, the site and SSH.
@@ -283,7 +284,7 @@
     qbittorrent
     ffmpegthumbnailer
     filezilla
-    obs-studio
+    footage
     gimp
     blender
     libreoffice
@@ -325,7 +326,9 @@
     gcc
     gnumake
     (webcamoid.overrideAttrs (o: {
-      patches = (o.patches or [ ]) ++ [ ./webcamoid-look.patch ];
+      patches = (o.patches or [ ]) ++ [ ./webcamoid-look.patch ./webcamoid-video-reader.patch ];
+      # Its GStreamer reader finds no codecs here: no picture for the last video, and a crash at start.
+      cmakeFlags = (o.cmakeFlags or [ ]) ++ [ "-DNOGSTREAMER=ON" ];
       # Qt keeps a compiled copy of the window and would show the old one after a patch change.
       qtWrapperArgs = [ "--set" "QML_DISABLE_DISK_CACHE" "1" ];
     }))

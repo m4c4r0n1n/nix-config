@@ -116,7 +116,19 @@
          photoPreviewSaveAnimation.start()
      }
  
-@@ -278,10 +280,9 @@
+@@ -186,9 +188,8 @@
+         smooth: true
+         mipmap: true
+         fillMode: Image.PreserveAspectFit
+-        x: k * (parent.width
+-                - videoPreview.width
+-                - AkUnit.create(16 * AkTheme.controlScale, "dp").pixels)
++        x: k * (videoPreview.x
++                + AkUnit.create(16 * AkTheme.controlScale, "dp").pixels)
+         y: k * (controlsLayout.y
+                 + (controlsLayout.height - videoPreview.height) / 2)
+         width: k * (videoPreview.width - parent.width) + parent.width
+@@ -278,10 +279,9 @@
              height: AkUnit.create(64 * AkTheme.controlScale, "dp").pixels
              Layout.fillWidth: true
  
@@ -128,13 +140,14 @@
  
              AK.ImageButton {
                  id: photoPreview
-@@ -313,92 +314,102 @@
+@@ -313,92 +313,103 @@
                      }
                  }
              }
 +            Button {
 +                text: copied.running? qsTr("Copied"): qsTr("Copy")
 +                x: photoPreview.width + cameraControls.gap
++                   + (videoPreview.visible? videoPreview.width + cameraControls.gap: 0)
 +                y: (parent.height - height) / 2
 +                visible: wdgMainWidget.photoTaken
 +                Accessible.name: qsTr("Copy")
@@ -279,7 +292,7 @@
                          mediaTools.showAd(MediaTools.AdType_Interstitial);
  
                          if (captureSettingsDialog.useFlash
-@@ -419,11 +430,11 @@
+@@ -419,12 +430,12 @@
                  id: videoPreview
                  text: qsTr("Open last video")
                  icon.source: pathToUrl(recording.lastVideoPreview)
@@ -290,10 +303,12 @@
                  fillMode: AkColorizedImage.PreserveAspectCrop
                  cache: false
 -                visible: false
+-                x: parent.width - width
 +                visible: videoPreview.status == Image.Ready
-                 x: parent.width - width
++                x: photoPreview.visible? photoPreview.width + cameraControls.gap: 0
                  y: (parent.height - height) / 2
                  ToolTip.visible: hovered
+                 ToolTip.text: text
 @@ -446,68 +457,6 @@
                      }
                  }

@@ -1,0 +1,357 @@
+diff --git a/src/server/server_output.cpp b/src/server/server_output.cpp
+index a5205e2..f3ee0ac 100644
+--- a/src/server/server_output.cpp
++++ b/src/server/server_output.cpp
+@@ -108,6 +108,10 @@ namespace umbriel {
+                   if (m_ipc != nullptr) {
+                     m_ipc->frameWaits().outputDrew(handled);
+                   }
++                  const wlr_cursor& pointer = *m_cursor->wlr();
++                  if (m_desktopOutputs.at(pointer.x, pointer.y) == &handled) {
++                    m_captureSessions->syncCursor(*handled.wlr(), pointer, *m_hitTest);
++                  }
+                 },
+             .destroyed = [this](Output& gone) { m_outputs->remove(gone); },
+             .cursorRecorded = [this](const wlr_output* recorded) { return m_captureSessions->readsCursor(recorded); },
+diff --git a/src/view/capture_sessions.cpp b/src/view/capture_sessions.cpp
+index b20e13e..846b45f 100644
+--- a/src/view/capture_sessions.cpp
++++ b/src/view/capture_sessions.cpp
+@@ -1,6 +1,7 @@
+ #include "view/capture_sessions.h"
+ 
+ #include "core/seat_focus.h"
++#include "focus/hit_test.h"
+ #include "view/client_frames.h"
+ #include "view/registry.h"
+ #include "view/view.h"
+@@ -108,6 +109,26 @@ namespace umbriel {
+     return false;
+   }
+ 
++  void CaptureSessions::syncCursor(const wlr_output& output, const wlr_cursor& cursor, const HitTest& hits) const {
++    if (std::ranges::none_of(m_sessions, [](const std::unique_ptr<Watch>& watch) { return watch->output == nullptr; })) {
++      return;
++    }
++    wlr_output_cursor* sprite = nullptr;
++    wlr_output_cursor* candidate = nullptr;
++    wl_list_for_each(candidate, &output.cursors, link) {
++      if (candidate->enabled && candidate->visible) {
++        sprite = candidate;
++        break;
++      }
++    }
++    const View* below = sprite != nullptr ? hits.viewAt(cursor.x, cursor.y).view : nullptr;
++    for (const auto& view : m_views.all()) {
++      if (captures(*view)) {
++        view->capture().syncCursor(view.get() == below ? sprite : nullptr, cursor.x, cursor.y);
++      }
++    }
++  }
++
+   void CaptureSessions::onNewSession(wl_listener* listener, void* data) {
+     CaptureSessions* self;
+     self = wl_container_of(listener, self, m_newSession);
+diff --git a/src/view/capture_sessions.h b/src/view/capture_sessions.h
+index ceb357f..9abad6b 100644
+--- a/src/view/capture_sessions.h
++++ b/src/view/capture_sessions.h
+@@ -7,6 +7,7 @@
+ 
+ struct wlr_ext_image_capture_source_v1;
+ struct wlr_ext_image_copy_capture_session_v1;
++struct wlr_cursor;
+ struct wlr_output;
+ struct wlr_allocator;
+ struct wlr_renderer;
+@@ -14,6 +15,7 @@ struct wlr_renderer;
+ namespace umbriel {
+ 
+   class ClientFrames;
++  class HitTest;
+   class SeatFocus;
+   class View;
+   class ViewRegistry;
+@@ -49,6 +51,8 @@ namespace umbriel {
+     bool captures(const View& view) const;
+     // True while a live cursor session is attached to a capture source of this output.
+     bool readsCursor(const wlr_output* output) const;
++    // Passes the pointer on to captures of the window below it, after a frame of the output it is on.
++    void syncCursor(const wlr_output& output, const wlr_cursor& cursor, const HitTest& hits) const;
+ 
+   private:
+     struct Watch {
+diff --git a/src/view/view_capture.cpp b/src/view/view_capture.cpp
+index 7635f3f..685a492 100644
+--- a/src/view/view_capture.cpp
++++ b/src/view/view_capture.cpp
+@@ -138,6 +138,19 @@ namespace umbriel {
+     }
+   }
+ 
++  void ViewCapture::syncCursor(wlr_output_cursor* sprite, double lx, double ly) const {
++    int x = 0;
++    int y = 0;
++    if (wlr_scene_node* node = m_view.surfaceNode()) {
++      wlr_scene_node_coords(node, &x, &y);
++    }
++    for (const auto& entry : m_sources) {
++      if (!entry->revoked) {
++        umbrielfx_scene_capture_source_set_cursor(entry->source, sprite, lx - x, ly - y);
++      }
++    }
++  }
++
+   void ViewCapture::syncScale(const Source& source) const {
+     if (DesktopOutput* output = m_view.currentOutput()) {
+       umbrielfx_scene_capture_source_set_scale(source.source, output->wlr()->scale * source.factor);
+diff --git a/src/view/view_capture.h b/src/view/view_capture.h
+index 086cc19..232e138 100644
+--- a/src/view/view_capture.h
++++ b/src/view/view_capture.h
+@@ -7,6 +7,7 @@
+ struct wlr_allocator;
+ struct wlr_box;
+ struct wlr_ext_image_capture_source_v1;
++struct wlr_output_cursor;
+ struct wlr_renderer;
+ struct wlr_scene;
+ struct wlr_scene_tree;
+@@ -41,6 +42,9 @@ namespace umbriel {
+     // window up again, so the owner calls this while its capture is still reachable.
+     void close();
+ 
++    // The pointer at a layout point over the window, or null when it is elsewhere.
++    void syncCursor(wlr_output_cursor* sprite, double lx, double ly) const;
++
+     // Whether captures leave the window out. Blocking stops running copies at once; the sources are destroyed later,
+     // since a new session's rule evaluation can be what enabled it.
+     bool blocked() const { return m_blocked; }
+diff --git a/umbrielfx/include/umbrielfx/types/scene_capture.h b/umbrielfx/include/umbrielfx/types/scene_capture.h
+index f143d91..23402af 100644
+--- a/umbrielfx/include/umbrielfx/types/scene_capture.h
++++ b/umbrielfx/include/umbrielfx/types/scene_capture.h
+@@ -53,6 +53,14 @@ void umbrielfx_scene_capture_source_set_scale(struct wlr_ext_image_capture_sourc
+ /** Refresh an active source if its scene bounds have changed. */
+ void umbrielfx_scene_capture_source_refresh(struct wlr_ext_image_capture_source_v1* source);
+ 
++/**
++ * Tell a source where the pointer is, in the coordinates of its scene, for clients that read the cursor separately.
++ * NULL when the pointer is not over the window.
++ */
++void umbrielfx_scene_capture_source_set_cursor(
++    struct wlr_ext_image_capture_source_v1* source, struct wlr_output_cursor* sprite, double x, double y
++);
++
+ /**
+  * Rebind a source created with wlr_ext_image_capture_source_v1_create_with_scene_node() to a replacement renderer
+  * and allocator, before the old ones are destroyed. A source that cannot use them is revoked.
+diff --git a/umbrielfx/types/scene/capture.c b/umbrielfx/types/scene/capture.c
+index 6abb7b0..60c144b 100644
+--- a/umbrielfx/types/scene/capture.c
++++ b/umbrielfx/types/scene/capture.c
+@@ -3,6 +3,7 @@
+ #include "types/scene/render_capture.h"
+ #include "types/wlr_output.h"
+ #include "types/wlr_scene.h"
++#include "umbrielfx/types/scene/output.h"
+ #include "umbrielfx/types/scene_capture.h"
+ 
+ #include <assert.h>
+@@ -19,6 +20,13 @@
+ struct scene_node_source {
+   struct wlr_ext_image_capture_source_v1 base;
+ 
++  struct wlr_ext_image_capture_source_v1_cursor cursor;
++  struct wlr_buffer* cursor_image;
++  // Identity only, both change with the image: a client can redraw a texture in place.
++  const struct wlr_texture* cursor_texture;
++  const struct wlr_buffer* cursor_plane;
++  struct wlr_box cursor_box;
++
+   struct wlr_scene_node* node;
+ 
+   struct wlr_backend backend;
+@@ -203,11 +211,100 @@ static void source_copy_frame(
+   }
+ }
+ 
++static struct scene_node_source* source_from_cursor(struct wlr_ext_image_capture_source_v1* base) {
++  struct scene_node_source* source = wl_container_of(base, source, cursor.base);
++  return source;
++}
++
++static void cursor_send_frame(struct scene_node_source* source) {
++  struct wlr_buffer* buffer = source->cursor_image;
++  if (buffer == NULL) {
++    return;
++  }
++  pixman_region32_t damage;
++  pixman_region32_init_rect(&damage, 0, 0, buffer->width, buffer->height);
++  struct wlr_ext_image_capture_source_v1_frame_event event = {.damage = &damage};
++  wl_signal_emit_mutable(&source->cursor.base.events.frame, &event);
++  pixman_region32_fini(&damage);
++}
++
++static void cursor_request_frame(struct wlr_ext_image_capture_source_v1* base, bool schedule_frame) {
++  if (schedule_frame) {
++    cursor_send_frame(source_from_cursor(base));
++  }
++}
++
++static void cursor_copy_frame(
++    struct wlr_ext_image_capture_source_v1* base, struct wlr_ext_image_copy_capture_frame_v1* frame,
++    struct wlr_ext_image_capture_source_v1_frame_event* event
++) {
++  struct scene_node_source* source = source_from_cursor(base);
++  if (source->revoked) {
++    wlr_ext_image_copy_capture_frame_v1_fail(frame, EXT_IMAGE_COPY_CAPTURE_FRAME_V1_FAILURE_REASON_STOPPED);
++    return;
++  }
++  if (wlr_ext_image_copy_capture_frame_v1_copy_buffer(frame, source->cursor_image, source->output.renderer)) {
++    struct timespec now;
++    clock_gettime(CLOCK_MONOTONIC, &now);
++    wlr_ext_image_copy_capture_frame_v1_ready(frame, WL_OUTPUT_TRANSFORM_NORMAL, &now);
++  }
++}
++
++static const struct wlr_ext_image_capture_source_v1_interface cursor_impl = {
++    .request_frame = cursor_request_frame,
++    .copy_frame = cursor_copy_frame,
++};
++
++static struct wlr_ext_image_capture_source_v1_cursor*
++source_get_pointer_cursor(struct wlr_ext_image_capture_source_v1* base, struct wlr_seat* seat) {
++  struct scene_node_source* source = wl_container_of(base, source, base);
++  return &source->cursor;
++}
++
++static void cursor_drop_image(struct scene_node_source* source) {
++  wlr_buffer_drop(source->cursor_image);
++  source->cursor_image = NULL;
++  source->cursor_texture = NULL;
++}
++
++static bool cursor_take_image(struct scene_node_source* source, struct wlr_output_cursor* sprite) {
++  struct wlr_buffer* image = umbrielfx_cursor_snapshot(sprite);
++  if (image == NULL) {
++    return false;
++  }
++  wlr_buffer_drop(source->cursor_image);
++  source->cursor_image = image;
++  source->cursor_texture = sprite->texture;
++  source->cursor_plane = sprite->output->cursor_front_buffer;
++
++  struct wlr_ext_image_capture_source_v1* base = &source->cursor.base;
++  if (base->shm_formats == NULL) {
++    struct wlr_texture* texture = wlr_texture_from_buffer(source->output.renderer, image);
++    uint32_t* format = calloc(1, sizeof(*format));
++    if (texture == NULL || format == NULL) {
++      wlr_texture_destroy(texture);
++      free(format);
++      return false;
++    }
++    *format = wlr_texture_preferred_read_format(texture);
++    wlr_texture_destroy(texture);
++    base->shm_formats = format;
++    base->shm_formats_len = 1;
++  }
++  if ((int)base->width != image->width || (int)base->height != image->height) {
++    base->width = image->width;
++    base->height = image->height;
++    wl_signal_emit_mutable(&base->events.constraints_update, NULL);
++  }
++  return true;
++}
++
+ static const struct wlr_ext_image_capture_source_v1_interface source_impl = {
+     .start = source_start,
+     .stop = source_stop,
+     .request_frame = source_request_frame,
+     .copy_frame = source_copy_frame,
++    .get_pointer_cursor = source_get_pointer_cursor,
+ };
+ 
+ static const struct wlr_backend_impl backend_impl = {0};
+@@ -307,6 +404,8 @@ static void source_destroy(struct scene_node_source* source) {
+   wl_list_remove(&source->node_destroy.link);
+   wl_list_remove(&source->scene_output_destroy.link);
+   wl_list_remove(&source->output_frame.link);
++  wlr_ext_image_capture_source_v1_cursor_finish(&source->cursor);
++  wlr_buffer_drop(source->cursor_image);
+   wlr_ext_image_capture_source_v1_finish(&source->base);
+   wlr_scene_output_destroy(source->scene_output);
+   wlr_output_finish(&source->output);
+@@ -391,6 +490,7 @@ struct wlr_ext_image_capture_source_v1* wlr_ext_image_capture_source_v1_create_w
+   source->scale = 1.0f;
+ 
+   wlr_ext_image_capture_source_v1_init(&source->base, &source_impl);
++  wlr_ext_image_capture_source_v1_cursor_init(&source->cursor, &cursor_impl);
+ 
+   wlr_backend_init(&source->backend, &backend_impl);
+   source->backend.buffer_caps = WLR_BUFFER_CAP_DMABUF | WLR_BUFFER_CAP_SHM;
+@@ -437,6 +537,56 @@ struct wlr_ext_image_capture_source_v1* wlr_ext_image_capture_source_v1_create_w
+   return &source->base;
+ }
+ 
++void umbrielfx_scene_capture_source_set_cursor(
++    struct wlr_ext_image_capture_source_v1* base, struct wlr_output_cursor* sprite, double x, double y
++) {
++  assert(base->impl == &source_impl);
++  struct scene_node_source* source = wl_container_of(base, source, base);
++  struct wlr_ext_image_capture_source_v1_cursor* cursor = &source->cursor;
++  if (source->revoked || source->scene_output == NULL || wl_list_empty(&cursor->events.update.listener_list)) {
++    return;
++  }
++
++  bool new_image = false;
++  bool entered = sprite != NULL && sprite->enabled && sprite->visible && sprite->texture != NULL;
++  if (entered
++      && (sprite->texture != source->cursor_texture
++          || sprite->output->cursor_front_buffer != source->cursor_plane
++          || source->cursor_image == NULL
++          || (int)sprite->width != source->cursor_image->width
++          || (int)sprite->height != source->cursor_image->height)) {
++    new_image = entered = cursor_take_image(source, sprite);
++  }
++
++  struct wlr_box box = {0};
++  if (entered) {
++    cursor->x = (int)round((x - source->scene_output->x) * source->scale);
++    cursor->y = (int)round((y - source->scene_output->y) * source->scale);
++    cursor->hotspot.x = sprite->hotspot_x;
++    cursor->hotspot.y = sprite->hotspot_y;
++    box.x = cursor->x - cursor->hotspot.x;
++    box.y = cursor->y - cursor->hotspot.y;
++    box.width = source->cursor_image->width;
++    box.height = source->cursor_image->height;
++  }
++  if (!new_image && cursor->entered == entered && wlr_box_equal(&box, &source->cursor_box)) {
++    return;
++  }
++
++  cursor->entered = entered;
++  wl_signal_emit_mutable(&cursor->events.update, NULL);
++  if (new_image) {
++    cursor_send_frame(source);
++  }
++  // The position travels with a frame of the window, so a still window needs one for it.
++  if (source->num_started > 0) {
++    wlr_scene_output_damage_box(source->scene_output, &source->cursor_box);
++    wlr_scene_output_damage_box(source->scene_output, &box);
++    wlr_output_schedule_frame(&source->output);
++  }
++  source->cursor_box = box;
++}
++
+ void umbrielfx_scene_capture_source_set_scale(struct wlr_ext_image_capture_source_v1* base, float scale) {
+   assert(base->impl == &source_impl);
+   assert(isfinite(scale) && scale > 0.0f);
+@@ -456,6 +606,7 @@ void umbrielfx_scene_capture_source_init_render(
+ ) {
+   assert(base->impl == &source_impl);
+   struct scene_node_source* source = wl_container_of(base, source, base);
++  cursor_drop_image(source);
+   if (!wlr_output_init_render(&source->output, allocator, renderer)) {
+     // The old renderer is about to be destroyed; a source still bound to it must never render again.
+     umbrielfx_scene_capture_source_revoke(base);
